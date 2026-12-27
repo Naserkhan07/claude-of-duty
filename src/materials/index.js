@@ -52,10 +52,12 @@ export class MaterialSystem {
     this.ctx = ctx;
     const q = ctx?.config?.q;
     this._anisotropy = q?.anisotropy ?? 8;
-    // Texture budget scales with the quality preset; 1K is the reference.
-    this._quality =
-      ctx?.config?.quality === 'low' ? 0.5 : ctx?.config?.quality === 'medium' ? 0.75 : 1;
+    // Full 1024px crisp textures on medium/high/ultra; 512px on low only.
+    this._quality = ctx?.config?.quality === 'low' ? 0.5 : 1;
     this._tryBuild();
+    if (this._forge) {
+      await this._forge.compileAll(Object.values(LIBRARY));
+    }
   }
 
   // ------------------------------------------------------------- internals --
@@ -189,17 +191,37 @@ export class MaterialSystem {
     delete p.three;
     delete p.bake;
     p.groundY = opts.groundY ?? this._groundY;
+    const q = this.ctx?.config?.q;
+    if (q) {
+      if (q.parallax === false) p.parallax = 0;
+      if (q.detile === false) p.detile = 0;
+      if (q.triplanar === false && p.uvMode === 'triplanar') p.uvMode = 'planar';
+      if (q.fastShading === true) {
+        p.macroRelief = 0;
+        p.patch = [0, 2.6, 0, 0];
+        p.weather = [0, 0, 0, p.weather?.[3] ?? 0.4];
+        if (Array.isArray(p.detail)) p.detail = [p.detail[0], p.detail[1], p.detail[2], Math.min(p.detail[3], 6.5)];
+      }
+    }
 
     const threeProps = { ...(def.three ?? {}), ...(opts.three ?? {}) };
-    const usePhysical = threeProps.physical === true;
+    const usePhysical = threeProps.physical === true && q?.fastShading !== true;
     delete threeProps.physical;
+    if (!usePhysical) {
+      delete threeProps.sheen;
+      delete threeProps.sheenRoughness;
+      delete threeProps.sheenColor;
+      delete threeProps.anisotropy;
+      delete threeProps.anisotropyRotation;
+      delete threeProps.specularIntensity;
+    }
 
     const Ctor = usePhysical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
     const mat = new Ctor({
       color: 0xffffff,
       roughness: 1,
       metalness: 1,
-      dithering: true,
+      dithering: q?.fastShading !== true,
     });
     mat.name = matKey;
 

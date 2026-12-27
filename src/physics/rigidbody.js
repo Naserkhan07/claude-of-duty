@@ -362,10 +362,10 @@ export class RigidBodyWorld {
     }
 
     // --- Discrete substepping --------------------------------------------
-    const maxStepDist = Math.max(0.004, probeR * 0.75);
+    const maxStepDist = Math.max(0.022, probeR * 1.8);
     let sub = b.ccd ? Math.ceil(travel / maxStepDist) : 1;
     if (!(sub >= 1)) sub = 1;
-    if (sub > 12) sub = 12;
+    if (sub > 3) sub = 3;
     const h = dt / sub;
 
     for (let s = 0; s < sub; s++) {

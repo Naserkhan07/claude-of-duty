@@ -2070,3 +2070,383 @@ export function buildSlide(asm, o) {
 
   return { zRear, zFront, w, h, len, sightY: bore + h * 0.5 + 0.0065 };
 }
+
+/**
+ * Cylindrical suppressor with knurled QD collar, weld bands, fluted front cap
+ * and recessed bore. Authored so `zRear` is the rear shoulder and `crownZ` is
+ * at `zRear - len`.
+ */
+export function addSuppressor(asm, matBody, matSteel, matCavity, o) {
+  const y = o.y ?? 0;
+  const zRear = o.zRear;
+  const len = o.len ?? 0.165;
+  const rOut = o.r ?? 0.019;
+  const rBore = o.rBore ?? 0.0052;
+  const zCrown = zRear - len;
+
+  const tube = latheZ(
+    [
+      [0, rBore + 0.002],
+      [0, rOut * 0.88],
+      [0.004, rOut * 1.03],
+      [0.022, rOut * 1.03],
+      [0.025, rOut],
+      [len - 0.005, rOut],
+      [len, rOut * 0.9],
+      [len, rBore * 1.3],
+      [len - 0.008, rBore],
+    ],
+    28
+  );
+  asm.add(tube, matBody, { y, z: zRear, ry: Math.PI });
+  tube.dispose();
+
+  const collarK = knurlBand(rOut * 1.035, 0.015, 32, 0.00035, 3);
+  asm.add(collarK, matSteel, { y, z: zRear - 0.013 });
+  collarK.dispose();
+
+  // Subtle circumferential weld ribs along the tube.
+  for (const frac of [0.34, 0.58, 0.82]) {
+    const rib = latheZ(
+      [
+        [0, rOut - 0.0002],
+        [0.0014, rOut + 0.0006],
+        [0.0028, rOut - 0.0002],
+      ],
+      28
+    );
+    asm.add(rib, matBody, { y, z: zRear - len * frac });
+    rib.dispose();
+  }
+
+  // Front cap flutes + recessed bore.
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * TAU;
+    const lug = box(0.0032, 0.0048, 0.006, 0.0005, 1);
+    asm.add(lug, matSteel, {
+      x: Math.cos(a) * (rOut * 0.62),
+      y: y + Math.sin(a) * (rOut * 0.62),
+      z: zCrown + 0.002,
+      rz: a,
+    });
+    lug.dispose();
+  }
+  const bore = tubeZ(rBore * 1.15, rBore * 0.65, 0.045, 16, 0.0002);
+  asm.add(bore, matCavity, { y, z: zCrown + 0.0225 });
+  bore.dispose();
+
+  return { len, crownZ: zCrown };
+}
+
+/**
+ * AK-74 / AK-103 two-chamber muzzle brake with expansion collar and side ports.
+ */
+export function addAkBrake(asm, matSteel, matCavity, zBarrelEnd, rBarrel, y = 0) {
+  const len = 0.072;
+  const rOut = rBarrel + 0.0052;
+  const zCrown = zBarrelEnd - len;
+  const parts = [];
+
+  parts.push(
+    latheZ(
+      [
+        [0, rBarrel + 0.0012],
+        [0.003, rOut * 0.94],
+        [0.022, rOut * 0.94],
+        [0.025, rOut],
+        [len - 0.003, rOut],
+        [len, rOut * 0.85],
+        [len, rBarrel * 0.65],
+        [len - 0.008, rBarrel * 0.6],
+      ],
+      20
+    )
+  );
+  // Two horizontal gas chambers + top compensation vents.
+  for (const z of [0.034, 0.055]) {
+    const port = box(rOut * 2.35, 0.0075, 0.011, 0.0006, 1);
+    port.translate(0, 0, z);
+    parts.push(port);
+  }
+  const g = mergeAll(parts);
+  asm.add(g, matSteel, { y, z: zBarrelEnd, ry: Math.PI });
+  g.dispose();
+
+  const bore = tubeZ(rBarrel * 0.7, rBarrel * 0.42, len * 0.9, 14, 0.0002);
+  asm.add(bore, matCavity, { y, z: zCrown + len * 0.5 });
+  bore.dispose();
+  return { len, crownZ: zCrown };
+}
+
+/**
+ * Precision 3-chamber tanker brake for heavy bolt-action sniper rifles.
+ */
+export function addTankerBrake(asm, matSteel, matCavity, zBarrelEnd, rBarrel, y = 0) {
+  const len = 0.078;
+  const w = rBarrel * 2.85;
+  const h = rBarrel * 2.15;
+  const zCrown = zBarrelEnd - len;
+
+  const collar = latheZ(
+    [
+      [0, rBarrel + 0.001],
+      [0, rBarrel + 0.0048],
+      [0.011, rBarrel + 0.0048],
+      [0.012, rBarrel + 0.002],
+    ],
+    18
+  );
+  asm.add(collar, matSteel, { y, z: zBarrelEnd, ry: Math.PI });
+  collar.dispose();
+
+  const block = box(w, h, len - 0.01, 0.0016, 2);
+  asm.add(block, matSteel, { y, z: zBarrelEnd - 0.01 - (len - 0.01) * 0.5 });
+  block.dispose();
+
+  // Three angled side-port recesses on both flanks.
+  for (let i = 0; i < 3; i++) {
+    const pz = zBarrelEnd - 0.022 - i * 0.0185;
+    for (const sx of [-1, 1]) {
+      const cav = box(0.005, h * 0.68, 0.011, 0.0005, 1);
+      asm.add(cav, matCavity, { x: sx * (w * 0.5 - 0.0015), y, z: pz, ry: sx * 0.18 });
+      cav.dispose();
+    }
+  }
+  const bore = tubeZ(rBarrel * 0.68, rBarrel * 0.42, len * 0.92, 16, 0.0002);
+  asm.add(bore, matCavity, { y, z: zCrown + len * 0.5 });
+  bore.dispose();
+
+  return { len, crownZ: zCrown };
+}
+
+/**
+ * Folded underbarrel bipod: rail clamp, yoke, twin telescoping legs and rubber feet.
+ */
+export function addBipod(asm, matAlu, matRubber, o) {
+  const y = o.y;
+  const z = o.z;
+  const legLen = o.legLen ?? 0.155;
+  const dir = o.forward ? -1 : 1; // -1 = folded forward, +1 = folded rearward
+
+  const clamp = box(0.032, 0.012, 0.036, 0.0012, 2);
+  asm.add(clamp, matAlu, { y: y - 0.004, z });
+  clamp.dispose();
+  const yoke = box(0.048, 0.012, 0.022, 0.0015, 2);
+  asm.add(yoke, matAlu, { y: y - 0.014, z });
+  yoke.dispose();
+
+  for (const sx of [-1, 1]) {
+    const lx = sx * 0.026;
+    const ly = y - 0.018;
+    const leg = rodZ(0.0058, 0.005, legLen, 12, 0.0005);
+    asm.add(leg, matAlu, { x: lx, y: ly, z: z + dir * (legLen * 0.5), rx: dir * 0.03 });
+    leg.dispose();
+
+    const foot = latheZ(
+      [
+        [0, 0],
+        [0, 0.0085],
+        [0.012, 0.0092],
+        [0.018, 0.0068],
+        [0.018, 0],
+      ],
+      14
+    );
+    asm.add(foot, matRubber, {
+      x: lx,
+      y: ly - 0.003,
+      z: z + dir * legLen,
+      ry: dir < 0 ? Math.PI : 0,
+    });
+    foot.dispose();
+  }
+}
+
+/**
+ * Magnified precision rifle scope (LPVO / sniper optic) on twin tactical rings.
+ * Designed with the same aperture-budget principle as `buildOptic`: flared
+ * objective bell so the exit pupil stays wide and bright in ADS.
+ */
+export function buildScope(asm, o) {
+  const rTube = o.rTube ?? 0.0165;
+  const len = o.len ?? 0.145;
+  const y = o.y ?? 0;
+  const z = o.z ?? 0;
+  const railTop = o.railTop;
+  const matBody = o.matBody ?? 'alu_fine';
+  const matSteel = o.matSteel ?? 'steel';
+
+  const SEG = 72;
+  const SEG_IN = 80;
+
+  const rBoreOc = rTube * 0.84;
+  const rBoreOb = rTube * 1.26;
+  const rBellOb = rTube * 1.44;
+  const rBellOc = rTube * 1.16;
+  const zOc = len * 0.5;
+  const zOb = -len * 0.5;
+
+  const tube = latheZ(
+    [
+      [zOb, rBoreOb * 0.99],
+      [zOb, rBellOb * 1.01],
+      [zOb + 0.034, rBellOb],
+      [zOb + 0.052, rTube],
+      [zOc - 0.044, rTube],
+      [zOc - 0.034, rBellOc],
+      [zOc - 0.001, rBellOc * 1.02],
+      [zOc, rBellOc * 0.98],
+      [zOc, rBoreOc * 1.02],
+    ],
+    SEG
+  );
+  asm.add(tube, matBody, { y, z });
+  tube.dispose();
+
+  // Flared internal light trap.
+  const baffle = latheZ(
+    [
+      [zOb + 0.002, rBoreOb],
+      [zOb + 0.002, rBoreOb * 0.985],
+      [zOc - 0.01, rBoreOc * 0.985],
+      [zOc - 0.01, rBoreOc],
+    ],
+    SEG_IN
+  );
+  asm.add(baffle, 'optic_tube', { y, z });
+  baffle.dispose();
+
+  const lensR = rBoreOc * 0.99;
+  const relief = latheZ(
+    [
+      [0, lensR * 0.998],
+      [0.0012, lensR * 1.012],
+      [0.0034, rBoreOc * 1.01],
+      [0.0038, rBellOc],
+      [0.0038, rBoreOc],
+      [0, rBoreOc],
+    ],
+    SEG_IN
+  );
+  asm.add(relief, 'optic_tube', { y, z: z + zOc - 0.0045 });
+  relief.dispose();
+
+  const lensOc = latheZ(
+    [
+      [0, 0],
+      [-0.0009, lensR * 0.6],
+      [-0.0014, lensR],
+    ],
+    SEG_IN
+  );
+  const lensOb = latheZ(
+    [
+      [0, 0],
+      [-0.0012, rBoreOb * 0.58],
+      [-0.002, rBoreOb * 0.985],
+    ],
+    SEG_IN
+  );
+  asm.add(lensOb, 'glass', { y, z: z + zOb + 0.006 });
+  asm.add(lensOc, 'glass', { y, z: z + zOc - 0.007, ry: Math.PI });
+  lensOc.dispose();
+  lensOb.dispose();
+
+  const edge = new THREE.RingGeometry(lensR * 0.965, lensR * 0.99, SEG_IN, 1);
+  asm.add(edge, 'lens_ring', { y, z: z + zOc - 0.0066 });
+  edge.dispose();
+
+  const vig = new THREE.CircleGeometry(lensR * 0.995, SEG_IN);
+  asm.add(vig, 'lens_vig', { y, z: z + zOc - 0.0085 });
+  vig.dispose();
+
+  // Magnification ring + throw lever just ahead of the ocular bell.
+  const magRing = knurlBand(rBellOc * 1.02, 0.011, 36, 0.00035, 3);
+  asm.add(magRing, matBody, { y, z: z + zOc - 0.038 });
+  magRing.dispose();
+  const throwLever = box(0.0045, 0.013, 0.0055, 0.0008, 1);
+  asm.add(throwLever, matBody, { x: -rBellOc * 0.92, y: y + rBellOc * 0.72, z: z + zOc - 0.038, rz: 0.75 });
+  throwLever.dispose();
+
+  // Saddle + tall precision turrets (elevation, windage, side parallax).
+  const saddle = box(rTube * 2.15, rTube * 2.0, 0.034, 0.002, 2);
+  asm.add(saddle, matBody, { y, z: z + 0.002 });
+  saddle.dispose();
+
+  const turret = (() => {
+    const parts = [];
+    parts.push(
+      latheZ(
+        [
+          [0, 0.0085],
+          [0.005, 0.0102],
+          [0.016, 0.0102],
+          [0.0175, 0.0092],
+          [0.0175, 0],
+        ],
+        32
+      )
+    );
+    parts.push(knurlBand(0.0104, 0.008, 32, 0.00035, 3).translate(0, 0, 0.011));
+    return mergeAll(parts);
+  })();
+  asm.add(turret, matBody, { y: y + rTube * 0.92, z: z + 0.002, rx: -Math.PI / 2 });
+  asm.add(turret, matBody, { x: rTube * 0.92, y, z: z + 0.002, ry: Math.PI / 2 });
+  asm.add(turret, matBody, { x: -rTube * 0.92, y, z: z + 0.002, ry: -Math.PI / 2 });
+  turret.dispose();
+
+  // Twin scope rings + Picatinny cantilever mount base.
+  const mountTop = y - rTube;
+  const mountH = mountTop - railTop;
+  const ringZ = [z - 0.03, z + 0.028];
+  for (const rz of ringZ) {
+    const ringGeo = latheZ(
+      [
+        [0, rTube],
+        [0, rTube + 0.0042],
+        [0.015, rTube + 0.0042],
+        [0.015, rTube],
+      ],
+      SEG
+    );
+    asm.add(ringGeo, matBody, { y, z: rz - 0.0075 });
+    ringGeo.dispose();
+    const riser = box(0.021, mountH, 0.016, 0.0012, 2);
+    asm.add(riser, matBody, { y: railTop + mountH * 0.5, z: rz });
+    riser.dispose();
+    addScrew(asm, matSteel, 0.012, railTop + 0.004, rz, 0.0028, 'x', 0.012);
+    for (const sx of [-1, 1]) {
+      addScrew(asm, matSteel, sx * (rTube + 0.003), y + 0.005, rz, 0.0018, 'y', 0.008);
+    }
+  }
+  const railBar = box(0.024, 0.007, 0.088, 0.001, 1);
+  asm.add(railBar, matBody, { y: railTop + 0.0025, z });
+  railBar.dispose();
+
+  // Rubber eyecup bezel at the rear so ADS framing has zero bare-metal grazing rim.
+  const cup = latheZ(
+    [
+      [0, rBoreOc * 0.995],
+      [0.0005, rBoreOc * 1.03],
+      [0.001, rBellOc * 1.01],
+      [0.002, rBellOc * 1.055],
+      [0.006, rBellOc * 1.075],
+      [0.0078, rBellOc * 1.06],
+      [-0.0045, rBellOc * 1.05],
+      [-0.0052, rBellOc * 1.0],
+    ],
+    SEG
+  );
+  asm.add(cup, 'rubber', { y, z: z + zOc - 0.0012 });
+  cup.dispose();
+
+  return {
+    center: [0, y, z],
+    lensZ: z + zOc - 0.007,
+    apertureR: lensR * 0.94,
+    tubeR: rBellOc,
+    len,
+    kind: 'scope',
+  };
+}
+

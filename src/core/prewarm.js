@@ -171,80 +171,44 @@ export async function prewarm(engine, { onProgress = () => {}, transients = fals
   const yieldFrame = () => new Promise((r) => requestAnimationFrame(r));
 
   try {
-    let step = 0;
-    const totalSteps = WARM_POSES.length * 2 + (transients ? transientStages.length : 0) + 1;
-    const tick = () => onProgress(Math.min(1, ++step / totalSteps));
-
-    // Pass 1: compile the static world from each pose, with the depth/shadow
-    // variants reached by drawing a real frame at that pose.
-    for (const p of WARM_POSES) {
-      cam.position.set(...p.pos);
-      cam.lookAt(...p.look);
-      cam.updateMatrixWorld(true);
-      await compile();
-      tick();
-      // Drawing real frames here would reach the depth/shadow and post-processing
-      // variants too, but engine.step() advances every subsystem's internal state
-      // (AI transforms, exposure adaptation, particle cursors) and NONE of that is
-      // restorable from core. The pixel gate measured up-to-180/255 deltas from it.
-      // So this is opt-in and off: compileAsync only, which mutates nothing.
-      if (drawFrames) {
-        engine.step();
-        await yieldFrame();
-        engine.step();
-        await yieldFrame();
-      }
-      tick();
-    }
-
-    // Pass 1b: THE SUBSYSTEM HOOKS. This is the `prewarmMaterials()` contract the
-    // doc comment above says is missing — "a prewarmMaterials() on each subsystem
-    // that builds and compiles its materials WITHOUT spawning gameplay objects".
-    // It is now implemented by render, world and ai, and it reaches exactly what
-    // `compileAsync(scene, camera)` provably cannot:
-    //
-    //   render  the CSM depth pass, the MRT prepass and the ~13 full-screen post
-    //           materials (blitted into a 4x4 scratch). +34-40 programs.
-    //   world   the CSM-depth and prepass override variants of the level geometry,
-    //           in their plain / instanced / instanced+instanceColor flavours,
-    //           compiled at the stabilised light count. +35 programs.
-    //   ai      the 26 character materials and their skinned + depth variants,
-    //           against a dummy SkinnedMesh on the real skeleton. +7 programs.
-    //           (ai also calls this itself at the end of init(); it is idempotent.)
-    //
-    // None of them draws a gameplay frame, steps the engine, touches the clock or
-    // the RNG, so none of the restore machinery above applies to them — which is
-    // why this replaces the `drawFrames` option rather than extending it.
-    //
-    // The camera goes back to its real pose FIRST: render's hook runs the shadow
-    // and prepass passes for real (at frame 0, where it is pixel-clean), and there
-    // is no reason to fit the cascades to a warm-up pose the game never uses.
-    cam.position.copy(saved.pos);
-    cam.quaternion.copy(saved.quat);
-    cam.fov = saved.fov;
-    cam.updateProjectionMatrix();
-    cam.updateMatrixWorld(true);
-
-    // render goes first, deliberately: it patches every lit material with the
-    // CSM/AO/SSR injection, and a program compiled off an UNPATCHED material is
-    // thrown away by the first frame that walks the scene.
     const hooks = [];
     const renderSys = engine.registry.peek?.('render');
     if (renderSys && typeof renderSys.prewarmMaterials === 'function') hooks.push(renderSys);
     for (const sys of engine.registry.ordered ?? []) {
       if (sys === renderSys) continue;
       if (SELF_WARMING.has(sys.constructor?.id)) continue;
+      if (sys._prewarmed) continue;
       if (typeof sys.prewarmMaterials === 'function') hooks.push(sys);
     }
+    let step = 0;
+    const totalSteps = hooks.length + (transients ? transientStages.length : 0);
+    const tick = () => onProgress(totalSteps ? Math.min(1, ++step / totalSteps) : 1);
+
     const hookResults = {};
+    let forwardCompiled = false;
     for (const sys of hooks) {
       const id = sys.constructor?.id ?? '?';
       try {
-        const arg = sys === renderSys ? { post: true, shadow: RENDER_SHADOW_WARM } : engine.ctx;
+        const arg =
+          sys === renderSys
+            ? { post: true, shadow: RENDER_SHADOW_WARM }
+            : { ...engine.ctx, skipForwardPrewarm: forwardCompiled };
         hookResults[id] = (await sys.prewarmMaterials(arg)) ?? { ok: true };
+        if (sys === renderSys && hookResults[id]?.ok) forwardCompiled = true;
       } catch (err) {
         // An optional hook must never be able to block boot.
         hookResults[id] = { ok: false, reason: String(err?.message ?? err) };
+      }
+      tick();
+    }
+    // Render already compiled settled lights + scene shaders; now pre-warm FX
+    // particle/decal/shell shaders against that identical light & RT state.
+    const fxSys = engine.registry.peek?.('fx');
+    if (fxSys && !fxSys._warmed && typeof fxSys.prewarmMaterials === 'function') {
+      try {
+        hookResults.fx = fxSys.prewarmMaterials() ?? { ok: true };
+      } catch (err) {
+        hookResults.fx = { ok: false, reason: String(err?.message ?? err) };
       }
     }
     engine.__prewarmHooks = hookResults;
@@ -260,7 +224,6 @@ export async function prewarm(engine, { onProgress = () => {}, transients = fals
       await yieldFrame();
       tick();
     }
-    tick();
   } finally {
     // Restore exactly what we found. Any residue here would be a visual change.
     for (const reset of (transients ? [

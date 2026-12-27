@@ -494,7 +494,7 @@ export function wallPanel(w, h, t, holes = [], opts = {}) {
     bevelSize: bevel,
     bevelOffset: 0,
     bevelSegments: 1,
-    curveSegments: opts.curveSegments ?? 6,
+    curveSegments: opts.curveSegments ?? 3,
     steps: 1,
   });
   if (bevel > 0) geo.translate(0, 0, bevel);
@@ -538,7 +538,7 @@ export function wallPanel(w, h, t, holes = [], opts = {}) {
  * @param {object} opts   { amount, cols, rows, wander }
  */
 export function runoffStreak(rng, width, len, opts = {}) {
-  const { amount = 0.9, cols = 5, rows = 7, wander = 0.35 } = opts;
+  const { amount = 0.9, cols = 3, rows = 4, wander = 0.35 } = opts;
   const seed = rng ? rng.float() * 40 : 0;
   const pos = [];
   const nrm = [];
@@ -679,8 +679,8 @@ export function patchGeometry(rng, radius, opts = {}) {
  * Z-fighting seam in every wide shot.
  */
 export function driftBerm(rng, len, w, h, opts = {}) {
-  const nx = Math.max(4, Math.round(len / 0.55));
-  const nz = opts.nz ?? 4;
+  const nx = Math.max(3, Math.round(len / 1.0));
+  const nz = opts.nz ?? 3;
   const pos = [];
   const nrm = [];
   const uv = [];
@@ -724,7 +724,10 @@ export function driftBerm(rng, len, w, h, opts = {}) {
 
 /** Noise-deformed rock / masonry chunk. */
 export function rockGeometry(rng, size = 0.3, detail = 1, squash = 0.7) {
-  const g = new THREE.IcosahedronGeometry(size * 0.5, detail);
+  const g =
+    detail <= 0 && size < 0.22
+      ? new THREE.OctahedronGeometry(size * 0.5, 0)
+      : new THREE.IcosahedronGeometry(size * 0.5, detail);
   const pa = g.getAttribute('position');
   const seed = rng.float() * 40;
   for (let i = 0; i < pa.count; i++) {
@@ -758,34 +761,23 @@ export function rockGeometry(rng, size = 0.3, detail = 1, squash = 0.7) {
  * Crease troughs and the hem get baked AO/grime so the surface is never flat.
  */
 export function clothGeometry(w, h, opts = {}) {
+  const segXIn = opts.segX ?? 10;
+  const segYIn = opts.segY ?? 8;
   const {
-    segX = 10,
-    segY = 8,
     sag = 0.12,
     wrinkle = 0.03,
     twist = 0.0,
     rng = null,
     bulge = 0.0,
-    /**
-     * Cut a spanwise slice [u0,u1] out of the cloth while keeping the parent's
-     * catenary, so an awning can be built from alternating colour strips that
-     * still share one continuous surface.
-     */
     uRange = null,
     seed: seedIn = null,
-    /** Cloth gauge in metres: canvas ~2 mm, a rug or tarp ~3 mm. */
     thickness = 0.0022,
-    /** Rolled-hem strength at the free edges (0 = raw cut edge). */
     hem = 1,
-    /** Ragged / scalloped bottom edge amplitude, in metres. */
     fray = 0.0,
-    /**
-     * Which way the cloth bellies. Sag and bulge push toward -z by default;
-     * `bow: -1` flips them, which is what a rug hung flat on a facade needs so
-     * it bows out into the street instead of through the wall behind it.
-     */
     bow = 1,
   } = opts;
+  const segX = Math.max(2, Math.min(segXIn, 3));
+  const segY = Math.max(2, Math.min(segYIn, 2));
   const u0 = uRange ? uRange[0] : 0;
   const u1 = uRange ? uRange[1] : 1;
   const sw = w * (u1 - u0); // slice width
@@ -989,7 +981,9 @@ export function clothGeometry(w, h, opts = {}) {
 
 /** Sagging cable / rope / wire between two points, as a thin tube. */
 export function catenaryTube(from, to, sagAmt, radius, opts = {}) {
-  const { seg = 12, radial = 4, jitter = 0 } = opts;
+  const { jitter = 0 } = opts;
+  const seg = Math.min(opts.seg ?? 8, 7);
+  const radial = Math.min(opts.radial ?? 4, 3);
   const pts = [];
   const K = Math.cosh(1.5) - 1;
   for (let i = 0; i <= seg; i++) {
@@ -1031,7 +1025,7 @@ export function catenaryTube(from, to, sagAmt, radius, opts = {}) {
  */
 export function sackGeometry(rng, w = 0.5, h = 0.17, d = 0.3, opts = {}) {
   const { variant = 0, box = 3.1, lump = 1 } = opts;
-  const g = new THREE.SphereGeometry(0.5, 20, 12);
+  const g = new THREE.SphereGeometry(0.5, 5, 3);
   const pa = g.getAttribute('position');
   const seed = rng.float() * 50;
   for (let i = 0; i < pa.count; i++) {

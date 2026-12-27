@@ -20,8 +20,8 @@ const BORE_Y = 0.095;
 function box(hx, hy, hz, x, y, z, opts = {}) {
   const m = boxRound(hx, hy, hz, {
     n: opts.n ?? 3.6,
-    seg: opts.seg ?? 16,
-    rows: opts.rows ?? 7,
+    seg: opts.seg ?? 8,
+    rows: opts.rows ?? 3,
     roundY: opts.roundY ?? 0.3,
   });
   const q = new THREE.Quaternion().setFromEuler(
@@ -33,8 +33,8 @@ function box(hx, hy, hz, x, y, z, opts = {}) {
 }
 
 /** Cylinder along +Z in weapon space. */
-function cyl(r0, r1, z0, z1, x, y, seg = 14, cap = true) {
-  const n = 5;
+function cyl(r0, r1, z0, z1, x, y, seg = 8, cap = true) {
+  const n = 3;
   const pts = [];
   for (let i = 0; i < n; i++) pts.push([x, y, z0 + ((z1 - z0) * i) / (n - 1)]);
   const m = tube(
@@ -95,7 +95,7 @@ export function buildWeapon(nz, style = 'carbine', rng) {
         -0.028 - Math.sin(rake) * -t * 0.105 * 0.55 - t * 0.030,
       ]);
     }
-    const g = tube(pts, (t) => superEllipse(0.0165 - t * 0.002, 0.020 - t * 0.004, 3.4, 14), {
+    const g = tube(pts, (t) => superEllipse(0.0165 - t * 0.002, 0.020 - t * 0.004, 3.4, 8), {
       capStart: true,
       capEnd: true,
       up: [0, 0, 1],
@@ -109,14 +109,14 @@ export function buildWeapon(nz, style = 'carbine', rng) {
   /* ---- magazine ---- */
   {
     const rings = [];
-    const rows = 9;
+    const rows = 5;
     for (let i = 0; i < rows; i++) {
       const t = i / (rows - 1);
       const y = BORE_Y - 0.070 - t * (long ? 0.20 : 0.175);
       // STANAG / AK curve: the magazine sweeps forward as it drops
       const z = 0.004 + t * t * (long ? 0.062 : 0.030);
       rings.push({
-        pts: superEllipse(0.0135, 0.0225 - t * 0.001, 4.4, 14),
+        pts: superEllipse(0.0135, 0.0225 - t * 0.001, 4.4, 8),
         o: [0, y, z],
         q: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), t * (long ? 0.5 : 0.28)),
       });
@@ -137,16 +137,16 @@ export function buildWeapon(nz, style = 'carbine', rng) {
   {
     const railZ0 = -0.055, railZ1 = long ? 0.06 : 0.145;
     appendMesh(steel, box(0.0115, 0.005, (railZ1 - railZ0) * 0.5, 0, BORE_Y + 0.040, (railZ0 + railZ1) * 0.5, { n: 6, roundY: 0.1 }));
-    const n = Math.floor((railZ1 - railZ0) / 0.0102);
+    const n = Math.floor((railZ1 - railZ0) / 0.02);
     for (let i = 0; i < n; i++) {
-      const z = railZ0 + 0.004 + i * 0.0102;
-      appendMesh(steel, box(0.0125, 0.0022, 0.0026, 0, BORE_Y + 0.0435, z, { n: 8, rows: 4, roundY: 0.1 }));
+      const z = railZ0 + 0.006 + i * 0.02;
+      appendMesh(steel, box(0.0125, 0.0022, 0.004, 0, BORE_Y + 0.0435, z, { n: 8, seg: 4, rows: 2, roundY: 0.1 }));
     }
   }
   // ejection port cover on the shooter's right (-X)
   appendMesh(steel, box(0.0035, 0.011, 0.026, -0.018, BORE_Y + 0.012, 0.012, { n: 5, roundY: 0.2 }));
   // forward assist
-  appendMesh(steel, cyl(0.007, 0.007, -0.042, -0.026, -0.014, BORE_Y + 0.028, 10));
+  appendMesh(steel, cyl(0.007, 0.007, -0.042, -0.026, -0.014, BORE_Y + 0.028, 6));
   // charging handle
   if (!long) {
     appendMesh(steel, box(0.026, 0.005, 0.010, 0, BORE_Y + 0.036, -0.070, { n: 5, roundY: 0.3 }));
@@ -156,10 +156,10 @@ export function buildWeapon(nz, style = 'carbine', rng) {
     appendMesh(steel, box(0.010, 0.008, 0.020, -0.024, BORE_Y + 0.026, -0.020, { n: 5, roundY: 0.3 }));
   }
   // barrel + gas block + muzzle device
-  appendMesh(steel, cyl(0.0105, 0.0098, 0.055, barrelEnd - 0.045, 0, BORE_Y, 12, false));
+  appendMesh(steel, cyl(0.0105, 0.0098, 0.055, barrelEnd - 0.045, 0, BORE_Y, 7, false));
   appendMesh(steel, box(0.0115, 0.014, 0.014, 0, BORE_Y + 0.008, long ? 0.33 : 0.29, { n: 5, roundY: 0.25 }));
   {
-    const mz = cyl(0.0145, 0.0135, barrelEnd - 0.045, barrelEnd, 0, BORE_Y, 14, true);
+    const mz = cyl(0.0145, 0.0135, barrelEnd - 0.045, barrelEnd, 0, BORE_Y, 8, true);
     // port slots
     displace(mz, (x, y, z, nx, ny, nzz) => {
       const a = Math.atan2(x, y - BORE_Y);
@@ -172,13 +172,13 @@ export function buildWeapon(nz, style = 'carbine', rng) {
   /* ---- handguard ---- */
   {
     const z0 = 0.055, z1 = long ? 0.34 : 0.30;
-    const rows = 7;
+    const rows = 4;
     const rings = [];
     for (let i = 0; i < rows; i++) {
       const t = i / (rows - 1);
       const r = long ? 0.0255 - t * 0.002 : 0.0245 - t * 0.0025;
       rings.push({
-        pts: superEllipse(r, r * (long ? 1.02 : 0.98), long ? 3.0 : 4.0, 18),
+        pts: superEllipse(r, r * (long ? 1.02 : 0.98), long ? 3.0 : 4.0, 10),
         o: [0, BORE_Y - 0.002, z0 + (z1 - z0) * t],
         q: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2),
       });

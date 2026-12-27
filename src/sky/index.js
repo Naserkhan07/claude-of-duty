@@ -207,7 +207,7 @@ export class SkySystem {
        * scales its 1/4pi floor too, and that floor is not a shaft, it is a veil
        * over every pixel of the frame.
        */
-      shaftGain: 2.6,
+      shaftGain: 0.0,
       /** Kept well under the key gain: the shafts are all contrast, and a
        *  strong ambient term is exactly what washes that contrast out. */
       ambientGain: 0.22,
@@ -283,6 +283,7 @@ export class SkySystem {
       uKeyDir: { value: new THREE.Vector3(0, 1, 0) },
       uKeyIrr: { value: new THREE.Vector3() },
       uFogDrift: { value: new THREE.Vector3() },
+      uSkyQuality: { value: q.fastShading ? 0 : 1 },
     };
 
     // ---- LUTs -------------------------------------------------------------
@@ -317,23 +318,28 @@ export class SkySystem {
 
     // ---- IBL --------------------------------------------------------------
     // 512x256 equirect -> PMREM at cube size 128, which is what three's own
-    // equirect environments use. Baked from the *same* shader and the *same*
-    // uniform objects as the visible sky, so the IBL can never disagree with it.
-    this.envEquirect = hdrTarget(512, 256, { name: 'sky-equirect' });
-    this.envEquirect.texture.mapping = THREE.EquirectangularReflectionMapping;
-    this.pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.pmrem.compileEquirectangularShader();
+    // equirect environments use. Skipped under fastIbl where analytical hemisphere
+    // fill+spec handles indirect lighting without PMREM CubeUV fetches.
     this._pmremTarget = null;
     this.envMap = null;
+    if (q.fastIbl) {
+      this.envEquirect = null;
+      this.pmrem = null;
+    } else {
+      this.envEquirect = hdrTarget(256, 128, { name: 'sky-equirect' });
+      this.envEquirect.texture.mapping = THREE.EquirectangularReflectionMapping;
+      this.pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.pmrem.compileEquirectangularShader();
+    }
 
-    // ---- volumetrics ------------------------------------------------------
-    const steps = q.volumetrics ? (ctx.config.quality === 'ultra' ? 56 : q.ssr ? 44 : 28) : 0;
+    // ---- volumetrics (sun rays disabled for performance) ------------------
+    const steps = 0;
     this.volumetrics = new Volumetrics(this.shared, r, {
-      volumetrics: q.volumetrics,
-      steps: Math.max(8, steps),
+      volumetrics: false,
+      steps: 8,
       scale: 0.5,
     });
-    this._unregisterPass = r.registerPass(this.volumetrics);
+    this._unregisterPass = q.volumetrics ? r.registerPass(this.volumetrics) : null;
 
     // ---- bookkeeping ------------------------------------------------------
     this.ambientColor = new THREE.Color(0, 0, 0);
@@ -834,6 +840,12 @@ export class SkySystem {
   }
 
   _bakeEnv() {
+    if (!this.pmrem || this.ctx.config.q.fastIbl) {
+      this._envSunDir.copy(this.celestial.sun);
+      this._envDirty = false;
+      this._envAge = 0;
+      return;
+    }
     // One equirect draw of the same sky shader, then PMREM. The first call
     // allocates; every later call reuses the target so nothing churns.
     blit(this.renderer, this.dome.envMaterial, this.envEquirect);
@@ -859,9 +871,9 @@ export class SkySystem {
     this.ctx.scene.remove(this.dome.mesh);
     this.dome.dispose();
     this.luts.dispose();
-    this.envEquirect.dispose();
+    this.envEquirect?.dispose();
     this._pmremTarget?.dispose();
-    this.pmrem.dispose();
+    this.pmrem?.dispose();
     this.ctx.scene.remove(this.sunLight, this.sunLight.target);
     this.ctx.scene.remove(this.moonLight, this.moonLight.target);
     this.render.removeLight?.(this.sunLight);

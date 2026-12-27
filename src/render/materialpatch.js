@@ -22,7 +22,7 @@ import { csmShaderChunk } from './csm.js';
  * patched material means a single write per frame updates all of them.
  */
 
-const PATCH_VERSION = 9;
+const PATCH_VERSION = 10;
 
 /** Max coarse interior volumes the indirect gate can hold (see OW_ROOMS). */
 export const MAX_ROOMS = 10;
@@ -31,7 +31,8 @@ export class MaterialPatcher {
   constructor(csmUniforms, opts) {
     this.cascades = opts.cascades;
     this.quality = opts.quality;
-    this.key = `ow-patch-${PATCH_VERSION}-${opts.cascades}-${opts.quality}`;
+    this.shadows = opts.shadows !== false;
+    this.key = `ow-patch-${PATCH_VERSION}-${opts.cascades}-${opts.quality}-${this.shadows ? 1 : 0}`;
 
     this.uniforms = {
       ...csmUniforms,
@@ -67,7 +68,7 @@ export class MaterialPatcher {
       owRoomsY: { value: makeVec4Array(MAX_ROOMS) },
     };
 
-    this.chunk = csmShaderChunk(opts.cascades, opts.quality);
+    this.chunk = csmShaderChunk(opts.cascades, opts.quality, this.shadows);
     this.rooms = this.uniforms.owRooms.value;
     this.roomsY = this.uniforms.owRoomsY.value;
     this._patched = new WeakSet();
@@ -132,6 +133,16 @@ export class MaterialPatcher {
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <lights_fragment_maps>',
         `#include <lights_fragment_maps>
+        #if !defined( USE_ENVMAP ) && defined( RE_IndirectSpecular )
+        {
+          // Fast zero-texture analytical sky/street environment reflection (used when
+          // fastIbl skips the 16-fetch PMREM CubeUV lookup on integrated GPUs).
+          vec3 owRefl = inverseTransformDirection( reflect( -geometryViewDir, geometryNormal ), viewMatrix );
+          float owReflUp = smoothstep( -0.25, 0.55, owRefl.y );
+          vec3 owEnvRefl = mix( owGroundFill * 0.9, owSkyFill * 1.15, owReflUp ) * ( 1.0 - material.roughness * 0.55 );
+          radiance += owEnvRefl * owIndirect.w;
+        }
+        #endif
         #if defined( RE_IndirectDiffuse )
         {
           float owAo = owSampleAO();

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { el, clamp, clamp01, lerp } from './util.js';
 
-const BAKE = 512; // one-time top-down render resolution
+const BAKE = 256; // one-time top-down render resolution
 const CAM_Y = 26; // ortho camera height above y=0
 const NEAR = 0.1;
 const FAR = 34; // reaches 8m below y=0, so basements/slopes still register
@@ -29,7 +29,7 @@ export class Minimap {
     for (const c of ['tl', 'tr', 'bl', 'br']) el('div', 'ow-mm-corner ' + c, this.root);
     el('div', 'ow-mm-n', this.root, 'N');
     const tag = el('div', 'ow-mm-tag', this.root);
-    el('span', null, tag, 'ZONE 07');
+    this.zoneTag = el('span', null, tag, 'ZONE 01');
     this.scaleTag = el('span', null, tag, '60M');
 
     this.rng = rng;
@@ -66,11 +66,19 @@ export class Minimap {
     this.px = px;
   }
 
+  reset() {
+    this.bakeDone = false;
+    this.bakeTries = 0;
+    this.baked = null;
+  }
+
   /* --------------------------------------------------------------- bake --- */
 
   tryBake(ctx) {
     if (this.bakeDone || this.bakeTries > 6) return;
     this.bakeTries++;
+    const wMeta = ctx.peek('world')?.mapMeta;
+    if (wMeta?.zone && this.zoneTag) this.zoneTag.textContent = wMeta.zone;
     // The honest map first: real layout polygons. The depth bake below is the
     // fallback for a scene that has no world subsystem in it.
     if (this._buildVectorMap(ctx)) {
@@ -224,7 +232,7 @@ export class Minimap {
     // isOpen() is authored in world space; the affine above converts, so the
     // runs come out exactly axis-aligned in the level frame they were authored
     // in and tile without seams.
-    const STEP = 0.5;
+    const STEP = 1.0;
     g.fillStyle = '#63717e';
     for (let lz = -64; lz < 54; lz += STEP) {
       let run = -1;

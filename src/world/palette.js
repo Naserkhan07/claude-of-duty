@@ -255,17 +255,17 @@ export const PALETTE = {
   fabric_red: {
     name: 'fabric',
     surface: 'fabric',
-    opts: { vertexMasks: true, tint: 0xa2564a, scale: 0.26, three: { side: 2 } },
+    opts: { vertexMasks: true, tint: 0xa2564a, scale: 0.26 },
   },
   fabric_teal: {
     name: 'fabric',
     surface: 'fabric',
-    opts: { vertexMasks: true, tint: 0x5f8a8c, scale: 0.26, three: { side: 2 } },
+    opts: { vertexMasks: true, tint: 0x5f8a8c, scale: 0.26 },
   },
   fabric_cream: {
     name: 'fabric',
     surface: 'fabric',
-    opts: { vertexMasks: true, tint: 0xbcb298, scale: 0.26, three: { side: 2 } },
+    opts: { vertexMasks: true, tint: 0xbcb298, scale: 0.26 },
   },
   /**
    * Hessian. The weave has to be fine — a 0.5 m tile turns every sandbag into a

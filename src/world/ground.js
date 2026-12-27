@@ -19,7 +19,7 @@ export function buildGround(A, rng) {
   // Sandy ground under everything, gently undulating so the horizon isn't a
   // ruler-straight line where it meets the buildings.
   const S = 168;
-  const N = 42;
+  const N = 28;
   const terrain = new THREE.PlaneGeometry(S, S, N, N);
   terrain.rotateX(-Math.PI / 2);
   const pa = terrain.getAttribute('position');
@@ -72,12 +72,12 @@ export function buildGround(A, rng) {
     const z = rng.range(zMin + 2, zMax - 2);
     // sit just above the local camber, and run along Z where camber is constant
     const camber = (1 - (x / HW) ** 2) * 0.055 + 0.042;
-    const g = patchGeometry(rng, rng.range(0.45, 1.1), { lobes: 11, wobble: 0.5 });
+    const g = patchGeometry(rng, rng.range(0.45, 1.1), { lobes: 6, wobble: 0.5 });
     A.addOnce(
       'asphalt',
       g,
       LL(IDENT, x, camber, z, rng.float() * 0.4, 1, 1, rut ? rng.range(2.0, 4.5) : rng.range(0.7, 1.4)),
-      { masks: [0.35, 0.25, 0.1] }
+      { masks: [0.35, 0.25, 0.1], detail: true }
     );
   }
 
@@ -173,7 +173,7 @@ export function buildGround(A, rng) {
       ]) {
         if (sr.float() < 0.22) continue;
         const off = side * sr.range(-0.12, 0.62);
-        const g = patchGeometry(sr, sr.range(0.3, 0.62), { lobes: 10, wobble: 0.6 });
+        const g = patchGeometry(sr, sr.range(0.3, 0.62), { lobes: 5, wobble: 0.6 });
         A.addOnce(
           key,
           g,
@@ -187,7 +187,7 @@ export function buildGround(A, rng) {
             1,
             sr.range(0.55, 1.0)
           ),
-          { masks: [0.15, sr.range(0.3, 0.8), sr.range(0.2, 0.5)] }
+          { masks: [0.15, sr.range(0.3, 0.8), sr.range(0.2, 0.5)], detail: true }
         );
       }
       // loose stones lying across the join
@@ -243,19 +243,20 @@ export function buildGround(A, rng) {
       : Math.abs(x) < HW
         ? (1 - (x / HW) ** 2) * 0.055 + 0.05
         : WH + 0.01;
-    const g = patchGeometry(rng, rng.range(0.35, 1.5), { lobes: 9, wobble: 0.5 });
+    const g = patchGeometry(rng, rng.range(0.35, 1.5), { lobes: 5, wobble: 0.5 });
     A.addOnce('sand', g, LL(IDENT, x, y, z, rng.float() * 6.28, 1, 1, rng.range(0.5, 1.0)), {
       masks: [0.15, 0.5, 0.3],
+      detail: true,
     });
   }
   for (let i = 0; i < 26; i++) {
-    const g = patchGeometry(rng, rng.range(0.5, 1.8), { lobes: 10, wobble: 0.6 });
+    const g = patchGeometry(rng, rng.range(0.5, 1.8), { lobes: 5, wobble: 0.6 });
     const px = rng.range(-HW + 0.4, HW - 0.4);
     A.addOnce(
       'dirt',
       g,
       LL(IDENT, px, (1 - (px / HW) ** 2) * 0.055 + 0.048, rng.range(zMin + 3, zMax - 3), rng.float() * 6.28, 1, 1, rng.range(0.4, 0.9)),
-      { masks: [0.1, 0.85, 0.5] }
+      { masks: [0.1, 0.85, 0.5], detail: true }
     );
   }
   // manholes and gully gratings

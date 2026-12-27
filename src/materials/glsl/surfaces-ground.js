@@ -21,9 +21,9 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   vec2 p = uv * P + uSeed * 6.9;
 
   // ---- binder: dark, slightly blue-grey, sun-bleached in patches ----
-  float macro = owFbm01(p * 0.55, P * 0.5, 4, 0.6);
-  float mid   = owFbm01(p * 3.0, P * 3.0, 5, 0.5);
-  float fine  = owFbm01(p * 16.0, P * 16.0, 4, 0.5);
+  float macro = owFbm01(p * 0.55, P * 0.5, 3, 0.6);
+  float mid   = owFbm01(p * 3.0, P * 3.0, 3, 0.5);
+  float fine  = owFbm01(p * 16.0, P * 16.0, 3, 0.5);
 
   vec3 cFresh = owSRGB(vec3(0.115, 0.115, 0.122));
   vec3 cWorn  = owSRGB(vec3(0.300, 0.298, 0.295));
@@ -40,15 +40,14 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   // ---- aggregate: dense angular chippings, three grades ----
   // Angularity comes from warping the worley domain: round cells become
   // faceted, which is what separates asphalt from a pebble beach.
-  vec2 ap = owWarp(p, P, 0.10, 3);
+  vec2 ap = owWarp(p, P, 0.10, 2);
   vec4 big = owWorley(ap * 12.0, P * 12.0, 1.0);
   float bigM = smoothstep(0.40, 0.16, big.x);
-  float bigExposed = bigM * smoothstep(0.30, 0.62, owFbm01(p * 2.2 + 3.0, P * 2.0, 4, 0.5) + big.w * 0.5);
+  float bigExposed = bigM * smoothstep(0.30, 0.62, mid + big.w * 0.5);
   vec4 small = owWorley(ap * 22.0 + 7.0, P * 22.0, 1.0);
   float smallM = smoothstep(0.36, 0.10, small.x);
   float smallExposed = smallM * step(0.30, small.w);
-  vec4 grit = owWorley(ap * 28.0 + 3.0, P * 28.0, 1.0);
-  float gritM = smoothstep(0.32, 0.06, grit.x) * step(0.45, grit.z);
+  float gritM = smoothstep(0.28, 0.05, small.x) * step(0.55, small.z);
 
   vec3 stoneA = owSRGB(vec3(0.400, 0.392, 0.378));
   vec3 stoneB = owSRGB(vec3(0.210, 0.200, 0.192));
@@ -60,7 +59,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   // colour contrast is roughly halved and the height contribution raised.
   c = mix(c, stone, bigExposed * 0.52);
   c = mix(c, mix(stoneA, stoneC, small.z), smallExposed * 0.22);
-  c = mix(c, mix(stoneB, stoneA, grit.z), gritM * 0.14);
+  c = mix(c, mix(stoneB, stoneA, small.z), gritM * 0.14);
   h += bigExposed * 0.15 * (0.6 + 0.6 * big.z) + smallExposed * 0.065 + gritM * 0.022;
   rough += bigExposed * (0.10 - 0.22 * big.z) + smallExposed * (0.06 - 0.14 * small.z);
 
@@ -78,7 +77,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   c = mix(c, c * 0.78 + owSRGB(vec3(0.045, 0.045, 0.048)), polish * 0.45);
 
   // ---- patch repairs: darker rectangles-ish with a seam ----
-  vec4 rep = owWorley(owWarp(p * 0.5 + 13.0, P * 0.5, 1.6, 3), P * 0.5, 0.9);
+  vec4 rep = owWorley(p * 0.5 + 13.0, P * 0.5, 0.9);
   float inPatch = step(0.72, rep.w);
   float patchEdge = (1.0 - smoothstep(0.0, 0.06, rep.y - rep.x)) * inPatch;
   c = mix(c, cFresh * (0.85 + 0.35 * fine), inPatch * 0.20);
@@ -87,21 +86,19 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   ao -= patchEdge * 0.20;
   c = mix(c, cFresh * 0.5, patchEdge * 0.35);
   // tar bleeding out of the seam, glossy
-  float tar = patchEdge * smoothstep(0.4, 0.7, owFbm01(p * 6.0, P * 6.0, 3, 0.5));
+  float tar = patchEdge * smoothstep(0.4, 0.7, mid);
   rough -= tar * 0.35;
   c = mix(c, owSRGB(vec3(0.055, 0.055, 0.058)), tar * 0.7);
 
-  // ---- alligator cracking + long thermal cracks ----
-  float gator = owCracks(p * 3.4, P * 3.4, 0.9, 0.032, 0.56);
-  float thermal = owCracks(p * 0.9 + 41.0, P * 0.9, 0.75, 0.05, 0.70);
-  float crack = clamp(gator + thermal, 0.0, 1.0);
+  // ---- alligator cracking ----
+  float crack = clamp(owCracks(p * 3.4, P * 3.4, 0.9, 0.032, 0.56), 0.0, 1.0);
   h -= crack * 0.16;
   ao -= crack * 0.30;
   c = mix(c, owSRGB(vec3(0.045, 0.043, 0.042)), crack * 0.85);
   rough += crack * 0.12;
 
   // ---- oil stains, dark and slightly glossy ----
-  float oil = smoothstep(0.68, 0.90, owFbm01(owWarp(p * 1.8 + 31.0, P * 1.8, 0.9, 3), P * 1.8, 4, 0.55));
+  float oil = smoothstep(0.68, 0.90, mid);
   c = mix(c, owSRGB(vec3(0.045, 0.043, 0.046)), oil * 0.6);
   rough -= oil * 0.16;
 
@@ -183,10 +180,10 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   const vec2 P = vec2(8.0);
   vec2 p = uv * P + uSeed * 3.4;
 
-  float macro = owFbm01(p * 0.6, P * 0.6, 4, 0.62);
-  float clump = owBillow(owWarp(p * 3.0, P * 3.0, 0.6, 3), P * 3.0, 5, 0.55);
-  float fine  = owFbm01(p * 14.0, P * 14.0, 4, 0.5);
-  float micro = owFbm01(p * 22.0, P * 22.0, 3, 0.5);
+  float macro = owFbm01(p * 0.6, P * 0.6, 3, 0.62);
+  float clump = owBillow(owWarp(p * 3.0, P * 3.0, 0.6, 2), P * 3.0, 3, 0.55);
+  float fine  = owFbm01(p * 14.0, P * 14.0, 3, 0.5);
+  float micro = fine;
 
   vec3 cDry  = owSRGB(vec3(0.430, 0.350, 0.255));
   vec3 cWet  = owSRGB(vec3(0.185, 0.140, 0.100));
@@ -221,20 +218,19 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   rough = mix(rough, 0.52 + 0.28 * st.z, stone * 0.8);
   ao -= smoothstep(0.36, 0.28, st.x) * step(0.62, st.w) * 0.10;
 
-  vec4 grit = owWorley(p * 22.0, P * 22.0, 1.0);
-  float gritM = smoothstep(0.26, 0.08, grit.x) * step(0.55, grit.w);
-  c = mix(c, mix(scol, cPale, grit.z), gritM * 0.4);
+  float gritM = smoothstep(0.22, 0.06, st.x) * step(0.55, st.w);
+  c = mix(c, mix(scol, cPale, st.z), gritM * 0.4);
   h += gritM * 0.015;
 
   // dead grass / organic litter
-  float litter = smoothstep(0.70, 0.86, owFbm01(owShear(p * 8.0, 1.0, 5.0), owShearPer(P * 8.0, 5.0), 4, 0.5));
+  float litter = smoothstep(0.70, 0.86, owFbm01(owShear(p * 8.0, 1.0, 5.0), owShearPer(P * 8.0, 5.0), 3, 0.5));
   litter *= smoothstep(0.4, 0.8, macro);
   c = mix(c, owSRGB(vec3(0.330, 0.290, 0.160)), litter * 0.5);
   h += litter * 0.012;
   rough += litter * 0.05;
 
   // sparse moss in the damp low spots
-  float moss = smoothstep(0.74, 0.92, owFbm01(p * 4.5 + 19.0, P * 4.5, 5, 0.6)) * smoothstep(0.5, 0.1, macro);
+  float moss = smoothstep(0.74, 0.92, clump) * smoothstep(0.5, 0.1, macro);
   c = mix(c, owSRGB(vec3(0.150, 0.185, 0.105)), moss * 0.65);
 
   float cavity = 1.0 - smoothstep(0.40, 0.70, h);

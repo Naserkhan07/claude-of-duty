@@ -3,18 +3,45 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <link rel="icon" href="data:," />
     <title>OVERWATCH — Tactical Shooter</title>
     <style>
       :root { color-scheme: dark; }
       * { margin: 0; padding: 0; box-sizing: border-box; }
-      html, body { width: 100%; height: 100%; overflow: hidden; background: #000; }
+      html, body { width: 100%; height: 100%; overflow: hidden; background: #07090c; }
       body { font-family: "Inter", "Helvetica Neue", Arial, sans-serif; -webkit-font-smoothing: antialiased; }
       #game { display: block; width: 100vw; height: 100vh; touch-action: none; cursor: none; }
+      #bootloader {
+        position: fixed; inset: 0; z-index: 9000;
+        display: flex; flex-direction: column; align-items: center; justify-content: center;
+        background: radial-gradient(circle at 50% 42%, #131922 0%, #07090c 72%);
+        color: #e6ecf4; letter-spacing: 0.14em; text-transform: uppercase;
+        transition: opacity 0.18s ease-out;
+        pointer-events: none;
+      }
+      #bootloader.done { opacity: 0; }
+      #boot-title { font-size: 26px; font-weight: 700; letter-spacing: 0.34em; color: #f4f7fb; }
+      #boot-sub { margin-top: 6px; font-size: 10px; color: #7f8ea3; letter-spacing: 0.24em; }
+      #boot-bar {
+        margin-top: 22px; width: 260px; height: 3px; background: rgba(255,255,255,0.1);
+        overflow: hidden; border-radius: 2px;
+      }
+      #boot-fill {
+        width: 4%; height: 100%; background: #e8a838;
+        transition: width 0.08s linear;
+      }
+      #boot-status { margin-top: 10px; font-size: 10px; color: #9aa7b8; letter-spacing: 0.18em; }
     </style>
   </head>
   <body>
     <canvas id="game"></canvas>
     <div id="ui"></div>
+    <div id="bootloader">
+      <div id="boot-title">OVERWATCH</div>
+      <div id="boot-sub">TACTICAL OPERATIONS</div>
+      <div id="boot-bar"><div id="boot-fill"></div></div>
+      <div id="boot-status">BOOTING ENGINE…</div>
+    </div>
     <script type="module" src="/src/main.js"></script>
   </body>
 </html>

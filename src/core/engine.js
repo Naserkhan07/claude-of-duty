@@ -26,7 +26,7 @@ export class Engine {
     this.rng = new Rng(config.deterministic ? 0x5eed1234 : (Math.random() * 2 ** 32) >>> 0);
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(config.fov, 1, 0.05, 1200);
+    this.camera = new THREE.PerspectiveCamera(config.fov, 1, 0.05, 135);
     this.camera.rotation.order = 'YXZ';
 
     /** Separate scene+camera for the first-person viewmodel, drawn with its own
@@ -72,14 +72,22 @@ export class Engine {
     return this;
   }
 
-  async init() {
+  async init(onProgress) {
     const order = this.registry.resolve();
-    for (const sys of order) {
+    for (let i = 0; i < order.length; i++) {
+      const sys = order[i];
+      const id = sys.constructor.id;
+      onProgress?.({ index: i, total: order.length, id });
+      // Allow the browser to paint the bootloader progress between heavy systems.
+      if (onProgress && (id === 'world' || id === 'ai' || id === 'weapons')) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
       const t0 = performance.now();
       await sys.init?.(this.ctx);
       const ms = performance.now() - t0;
-      if (ms > 50) console.info(`[engine] ${sys.constructor.id} init ${ms.toFixed(0)}ms`);
+      if (ms > 50) console.info(`[engine] ${id} init ${ms.toFixed(0)}ms`);
     }
+    onProgress?.({ index: order.length, total: order.length, id: 'ready' });
     this.input.attach();
     addEventListener('resize', this._onResize);
     this.resize();

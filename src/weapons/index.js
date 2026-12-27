@@ -4,9 +4,7 @@ import { WeaponMaterials, ENV_OCCLUSION } from './materials.js';
 import { Viewmodel } from './viewmodel.js';
 import { ProjectileSim } from './ballistics.js';
 import { WEAPON_DEFS, buildRecoilPattern, SPREAD_MODS } from './defs.js';
-import { buildRifle } from './models/rifle.js';
-import { buildSmg } from './models/smg.js';
-import { buildPistol } from './models/pistol.js';
+import { WEAPON_BUILDERS, WEAPON_ORDER } from './models/index.js';
 import { clamp, clamp01, lerp, damp, DEG } from './mathx.js';
 
 /**
@@ -68,6 +66,10 @@ export class WeaponSystem {
     this.states = new Map();
     this.activeId = 'rifle';
     this.debugMode = null;
+    this.grenades = 3;
+    this.maxGrenades = 3;
+    this._liveGrenades = [];
+    this._grenadeCooldown = 0;
 
     this._fireTimer = 0;
     this._burstLeft = 0;
@@ -146,12 +148,11 @@ export class WeaponSystem {
     this.viewmodel.onClipEvent = (name, clip) => this._onClipEvent(name, clip);
 
     const t0 = performance.now();
-    const builders = { rifle: buildRifle, smg: buildSmg, pistol: buildPistol };
     let tris = 0;
-    for (const id of ['rifle', 'smg', 'pistol']) {
+    for (const id of WEAPON_ORDER) {
       const def = { ...WEAPON_DEFS[id] };
       def.cycleTime = 60 / def.rpm;
-      const model = builders[id]();
+      const model = WEAPON_BUILDERS[id]();
       const entry = this.viewmodel.addWeapon(model, def);
       tris += entry.tris;
       this.states.set(id, {
@@ -164,6 +165,8 @@ export class WeaponSystem {
         modeIndex: 0,
       });
     }
+    for (const p of ['wrap', 'pinch', 'open', 'cup']) this.viewmodel.armL.setPose(p);
+    this.viewmodel.armR.setPose('grip');
     this.viewmodel.setActive(this.activeId);
     this.viewmodel.play('draw');
 
@@ -279,6 +282,7 @@ export class WeaponSystem {
     // normalised 0..1 rather than raw degrees.
     h.spread = Math.min(1, Math.max(0, this._spread / 6));
     h.firing = this.firing;
+    h.lethalCount = this.grenades;
     return h;
   }
 
@@ -297,6 +301,12 @@ export class WeaponSystem {
     const ids = this.weaponIds;
     const i = ids.indexOf(this.activeId);
     return this.setWeapon(ids[(i + 1) % ids.length]);
+  }
+
+  prevWeapon() {
+    const ids = this.weaponIds;
+    const i = ids.indexOf(this.activeId);
+    return this.setWeapon(ids[(i - 1 + ids.length) % ids.length]);
   }
 
   cycleFireMode() {
@@ -367,37 +377,42 @@ export class WeaponSystem {
     const yaw = s.pattern[idx * 2 + 1];
     this._shotIndex++;
 
-    // ---- aim: camera forward + a spread cone ----
+    // ---- aim: camera forward + spread cone (and multi-pellet buckshot) ---
     const cam = this.ctx.camera;
     cam.updateMatrixWorld();
     this._camDir.set(0, 0, -1).applyQuaternion(cam.quaternion).normalize();
-    this._dir.copy(this._camDir);
-    const spreadRad = this._spread * DEG;
-    if (spreadRad > 1e-5) {
-      const d = this.rng.disc(this._disc ?? (this._disc = { x: 0, y: 0 }));
-      this._right.set(1, 0, 0).applyQuaternion(cam.quaternion);
-      this._up.set(0, 1, 0).applyQuaternion(cam.quaternion);
-      this._dir
-        .addScaledVector(this._right, Math.tan(spreadRad) * d.x)
-        .addScaledVector(this._up, Math.tan(spreadRad) * d.y)
-        .normalize();
-    }
-
-    // ---- projectile ----
+    this._right.set(1, 0, 0).applyQuaternion(cam.quaternion);
+    this._up.set(0, 1, 0).applyQuaternion(cam.quaternion);
     this.viewmodel.muzzleWorld(this._muzzle);
     const seed = this.rng.u32();
-    this.sim.spawn({
-      origin: this._muzzle,
-      dir: this._dir,
-      speed: def.muzzleVelocity,
-      damage: def.damage,
-      penetration: def.penetration,
-      dragK: def.dragK,
-      dropoff: def.dropoff,
-      maxRange: def.maxRange,
-      weapon: def,
-      tracer: this.stats.fired % def.tracerEvery === 0,
-    });
+    const pellets = def.pellets ?? 1;
+    const baseSpread = this._spread;
+    const pelletSpread = def.pelletSpread ?? 0;
+    const disc = this._disc ?? (this._disc = { x: 0, y: 0 });
+
+    for (let k = 0; k < pellets; k++) {
+      this._dir.copy(this._camDir);
+      const spreadRad = (baseSpread + (pellets > 1 ? pelletSpread : 0)) * DEG;
+      if (spreadRad > 1e-5) {
+        const d = this.rng.disc(disc);
+        this._dir
+          .addScaledVector(this._right, Math.tan(spreadRad) * d.x)
+          .addScaledVector(this._up, Math.tan(spreadRad) * d.y)
+          .normalize();
+      }
+      this.sim.spawn({
+        origin: this._muzzle,
+        dir: this._dir,
+        speed: def.muzzleVelocity,
+        damage: def.damage,
+        penetration: def.penetration,
+        dragK: def.dragK,
+        dropoff: def.dropoff,
+        maxRange: def.maxRange,
+        weapon: def,
+        tracer: k < 2 && this.stats.fired % def.tracerEvery === 0,
+      });
+    }
 
     // ---- feedback ----
     this.viewmodel.addRecoil(pitch, yaw, first);
@@ -597,7 +612,7 @@ export class WeaponSystem {
     if (this._sinceShot > 0.6) this._shotIndex = 0;
 
     // ---- gather state ----------------------------------------------------
-    const live = !input.frozen && input.enabled !== false && this.debugMode === null;
+    const live = !input.frozen && input.enabled !== false && this.debugMode === null && !player?.dead;
     st.ads = live ? input.ads || player?.adsRequested === true : this.debugMode === 'ads';
     st.sprint = live ? player?.sprinting === true && this._sinceShot > 0.3 : false;
     st.speed = player?.horizontalSpeed ?? player?.speed ?? 0;
@@ -609,13 +624,16 @@ export class WeaponSystem {
     // ---- input -----------------------------------------------------------
     if (live) {
       if (input.actionPressed('reload')) this.reload();
+      if (input.actionPressed('grenade')) this.throwGrenade();
       if (input.pressed('KeyB')) this.cycleFireMode();
       if (input.pressed('KeyI')) this.inspect();
-      if (input.pressed('Digit1')) this.setWeapon('rifle');
-      if (input.pressed('Digit2')) this.setWeapon('smg');
-      if (input.pressed('Digit3')) this.setWeapon('pistol');
+      const ids = this.weaponIds;
+      for (let i = 0; i < Math.min(9, ids.length); i++) {
+        if (input.pressed(`Digit${i + 1}`)) this.setWeapon(ids[i]);
+      }
       if (input.pressed('Tab')) this.nextWeapon();
-      if (input.wheel) this.nextWeapon();
+      if (input.wheel > 0) this.nextWeapon();
+      else if (input.wheel < 0) this.prevWeapon();
       this._runTrigger(dt, input.fire, input.firePressed, def, s);
       st.trigger = input.fire && this.canFire();
       // Auto-reload on a dry trigger pull, like every modern shooter.
@@ -720,6 +738,95 @@ export class WeaponSystem {
         }
       }
     }
+
+    // ---- update thrown frag grenades -------------------------------------
+    if (this._grenadeCooldown > 0) this._grenadeCooldown -= dt;
+    this._updateGrenades(dt);
+  }
+
+  refillGrenades() {
+    this.grenades = this.maxGrenades;
+  }
+
+  _ensureGrenadeAssets() {
+    if (this._fragGeo) return;
+    this._fragGeo = new THREE.IcosahedronGeometry(0.055, 1);
+    this._fragMat = new THREE.MeshStandardMaterial({ color: 0x384a30, roughness: 0.55, metalness: 0.72 });
+    this._fragLedGeo = new THREE.SphereGeometry(0.02, 6, 6);
+    this._fragLedMat = new THREE.MeshBasicMaterial({ color: 0xff2828 });
+  }
+
+  /** Throw a ballistic frag grenade (`KeyG`) that explodes after 2.0s and damages bots by blast range. */
+  throwGrenade() {
+    if (this.grenades <= 0 || this._grenadeCooldown > 0) return false;
+    const cam = this.ctx.camera;
+    const phys = this.physics ?? this.ctx.peek('physics');
+    this.grenades--;
+    this._grenadeCooldown = 0.55;
+    this._ensureGrenadeAssets();
+
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion).normalize();
+    const pos = cam.position.clone().addScaledVector(dir, 0.55);
+    pos.y -= 0.12;
+    const vel = dir.clone().multiplyScalar(17.5);
+    vel.y += 4.2;
+    const pv = this.player?.velocity;
+    if (pv) vel.addScaledVector(pv, 0.35);
+
+    const mesh = new THREE.Group();
+    const shell = new THREE.Mesh(this._fragGeo, this._fragMat);
+    const led = new THREE.Mesh(this._fragLedGeo, this._fragLedMat);
+    led.position.y = 0.055;
+    mesh.add(shell, led);
+    mesh.position.copy(pos);
+    this.ctx.scene.add(mesh);
+
+    let body = null;
+    if (phys?.addRigidBody) {
+      body = phys.addRigidBody({
+        shape: 'sphere',
+        radius: 0.055,
+        mass: 0.45,
+        position: pos,
+        velocity: vel,
+        restitution: 0.34,
+        friction: 0.65,
+        lifetime: 3.5,
+        object3D: mesh,
+        surfaceType: 'metal',
+      });
+    }
+
+    this._liveGrenades.push({ mesh, body, pos, vel, fuse: 2.0, led });
+    this.player?.addKick?.(-0.08, 0.04, 0.03);
+    this.ctx.peek('ui')?.spawnGrenade?.(pos.clone(), 2.0);
+    return true;
+  }
+
+  _updateGrenades(dt) {
+    for (let i = this._liveGrenades.length - 1; i >= 0; i--) {
+      const g = this._liveGrenades[i];
+      g.fuse -= dt;
+      if (!g.body) {
+        g.vel.y -= 14.5 * dt;
+        g.pos.addScaledVector(g.vel, dt);
+        if (g.pos.y < 0.08) { g.pos.y = 0.08; g.vel.y *= -0.35; g.vel.x *= 0.65; g.vel.z *= 0.65; }
+        g.mesh.position.copy(g.pos);
+      }
+      g.led.visible = ((g.fuse * 10) | 0) % 2 === 0;
+      if (g.fuse <= 0) {
+        const blastPos = (g.body?.position ? new THREE.Vector3(g.body.position.x, g.body.position.y, g.body.position.z) : g.mesh.position.clone());
+        if (g.body) this.physics?.removeRigidBody?.(g.body);
+        g.mesh.removeFromParent();
+        this._liveGrenades.splice(i, 1);
+        this.ctx.events.emit('explosion', {
+          position: blastPos,
+          radius: 8.5,
+          damage: 185,
+          source: 'player',
+        });
+      }
+    }
   }
 
   /* ====================================================================== */
@@ -813,6 +920,11 @@ export class WeaponSystem {
     return true;
   }
 
+  /** Apply a Store weapon finish live onto the viewmodel. */
+  setSkin(skinId) {
+    return this.mats?.applySkin?.(skinId);
+  }
+
   _runDebug(ctx) {
     this._debugFrame = (this._debugFrame ?? 0) + 1;
     const frames = this._scriptFrames;
@@ -831,6 +943,15 @@ export class WeaponSystem {
 
   dispose() {
     for (const off of this._off ?? []) off();
+    for (const g of this._liveGrenades) {
+      if (g.body) this.physics?.removeRigidBody?.(g.body);
+      g.mesh.removeFromParent();
+    }
+    this._liveGrenades.length = 0;
+    this._fragGeo?.dispose();
+    this._fragMat?.dispose();
+    this._fragLedGeo?.dispose();
+    this._fragLedMat?.dispose();
     this.sim?.clear();
     for (const p of this._droppedMags) {
       p.group.removeFromParent();

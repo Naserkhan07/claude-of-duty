@@ -15,6 +15,7 @@ import {
   rubbleMound,
   BOX,
   BOX_SOFT,
+  BOX_THIN,
   IDENT,
   LL,
   worldOf,
@@ -474,7 +475,7 @@ function buildFacade(A, rng, spec, info, ctx) {
     const g = runoffStreak(wr, o.w * wr.range(0.6, 1.0), run, {
       amount: wr.range(0.72, 1.0),
     });
-    A.addOnce(wallKey, g, LL(pm, o.x + wr.range(-0.1, 0.1), sillY - 0.03, -0.012, 0, 1, 1, 1));
+    A.addOnce(wallKey, g, LL(pm, o.x + wr.range(-0.1, 0.1), sillY - 0.03, -0.012, 0, 1, 1, 1), { detail: true });
     // a second, narrower run off one corner of the sill: water finds a low spot
     if (wr.float() < 0.55) {
       const sgn = wr.float() < 0.5 ? -1 : 1;
@@ -483,7 +484,8 @@ function buildFacade(A, rng, spec, info, ctx) {
       A.addOnce(
         wallKey,
         g2,
-        LL(pm, o.x + sgn * o.w * wr.range(0.32, 0.5), sillY - 0.02, -0.013, 0, 1, 1, 1)
+        LL(pm, o.x + sgn * o.w * wr.range(0.32, 0.5), sillY - 0.02, -0.013, 0, 1, 1, 1),
+        { detail: true }
       );
     }
   }
@@ -496,7 +498,8 @@ function buildFacade(A, rng, spec, info, ctx) {
     A.addOnce(
       wallKey,
       g,
-      LL(pm, wr.range(-len / 2 + 0.4, len / 2 - 0.4), h - 0.16, -0.012, 0, 1, 1, 1)
+      LL(pm, wr.range(-len / 2 + 0.4, len / 2 - 0.4), h - 0.16, -0.012, 0, 1, 1, 1),
+      { detail: true }
     );
   }
 
@@ -504,7 +507,7 @@ function buildFacade(A, rng, spec, info, ctx) {
   if (f < ctx.floors - 1 && (openFace || rng.float() < 0.5)) {
     A.add(
       spec.trimKey ?? 'concrete',
-      BOX_SOFT(A),
+      BOX_THIN(A),
       LL(pm, 0, h - 0.09, -0.055, 0, len + 0.06, 0.13, 0.12),
       { masks: [0.7, 0.45, 0.2] }
     );
@@ -513,7 +516,7 @@ function buildFacade(A, rng, spec, info, ctx) {
   if (f === ctx.floors - 1 && !spec.ruin) {
     A.add(
       spec.trimKey ?? 'concrete',
-      BOX_SOFT(A),
+      BOX_THIN(A),
       LL(pm, 0, h - 0.14, -0.11, 0, len + 0.14, 0.22, 0.2),
       { masks: [0.75, 0.5, 0.25] }
     );
@@ -526,7 +529,7 @@ function buildFacade(A, rng, spec, info, ctx) {
     const sx = rng.range(-len / 2 + 0.5, len / 2 - 0.5);
     const sy = rng.range(0.4, h - 0.5);
     const g = spallPatch(rng, rng.range(0.35, 1.0), rng.range(0.3, 0.8), 0.03);
-    A.addOnce('brick_fine', g, LL(pm, sx, sy, 0.01, 0, 1, 1, 1));
+    A.addOnce('brick_fine', g, LL(pm, sx, sy, 0.01, 0, 1, 1, 1), { detail: true });
   }
   // patched render — a slightly different mix where somebody repaired it. Kept
   // in the same value family as the wall, or it reads as a paper poster.
@@ -536,7 +539,7 @@ function buildFacade(A, rng, spec, info, ctx) {
     const g = spallPatch(rng, rng.range(0.6, 1.4), rng.range(0.5, 1.1), 0.02);
     // Same value family as the wall: a bright white patch on cream render reads
     // as a sheet of paper stuck to the building.
-    A.addOnce(PATCH_KEY[wallKey] ?? 'plaster_sand', g, LL(pm, px, py, 0.013, 0, 1, 1, 1));
+    A.addOnce(PATCH_KEY[wallKey] ?? 'plaster_sand', g, LL(pm, px, py, 0.013, 0, 1, 1, 1), { detail: true });
   }
 
   // ---- bullet pocks, clustered where somebody took cover ----
@@ -589,7 +592,7 @@ function interiorSlab(A, rng, spec, y, t, level, roof = false) {
   const hole = spec.enterable ? (spec.stairHoles?.[level] ?? null) : null;
   const thick = roof ? 0.26 : 0.2;
   if (!hole) {
-    A.add(key, BOX(A), LL(IDENT, spec.x, y - thick / 2, spec.z, 0, iw, thick, id), {
+    A.add(key, BOX_THIN(A), LL(IDENT, spec.x, y - thick / 2, spec.z, 0, iw, thick, id), {
       masks: roof ? [0.45, 0.25, 0.12] : [0.3, 0.55, 0.35],
     });
     A.box('concrete', spec.x, y - thick / 2, spec.z, iw, thick, id);
@@ -613,7 +616,7 @@ function interiorSlab(A, rng, spec, y, t, level, roof = false) {
       const w = bx - ax;
       const d = bz - az;
       if (w < 0.05 || d < 0.05) continue;
-      A.add(key, BOX(A), LL(IDENT, (ax + bx) / 2, y - thick / 2, (az + bz) / 2, 0, w, thick, d), {
+      A.add(key, BOX_THIN(A), LL(IDENT, (ax + bx) / 2, y - thick / 2, (az + bz) / 2, 0, w, thick, d), {
         masks: roof ? [0.45, 0.25, 0.12] : [0.3, 0.55, 0.35],
       });
       A.box('concrete', (ax + bx) / 2, y - thick / 2, (az + bz) / 2, w, thick, d);
@@ -624,7 +627,7 @@ function interiorSlab(A, rng, spec, y, t, level, roof = false) {
     const n = Math.max(2, Math.round(id / 1.5));
     for (let i = 0; i < n; i++) {
       const bz = spec.z - id / 2 + ((i + 0.5) / n) * id;
-      A.add('wood_dark', BOX(A), LL(IDENT, spec.x, y - thick - 0.08, bz, 0, iw, 0.16, 0.13), {
+      A.add('wood_dark', BOX_THIN(A), LL(IDENT, spec.x, y - thick - 0.08, bz, 0, iw, 0.16, 0.13), {
         masks: [0.4, 0.6, 0.5],
       });
     }
@@ -637,7 +640,7 @@ function buildInterior(A, rng, spec, info, t, groundH, upperH, floors) {
   const g0 = floorSpec(spec, 0);
 
   // ground slab, a step up from the street
-  A.add('floor_concrete', BOX(A), LL(IDENT, g0.x, 0.06, g0.z, 0, g0.w - t * 2, 0.14, g0.d - t * 2), {
+  A.add('floor_concrete', BOX_THIN(A), LL(IDENT, g0.x, 0.06, g0.z, 0, g0.w - t * 2, 0.14, g0.d - t * 2), {
     masks: [0.3, 0.6, 0.4],
   });
   A.box('concrete', g0.x, 0.06, g0.z, g0.w - t * 2, 0.16, g0.d - t * 2);
@@ -681,6 +684,7 @@ function buildInterior(A, rng, spec, info, t, groundH, upperH, floors) {
           rng,
           warp: 0.012,
           bevel: 0.012,
+          detail: true,
           paint: (px, py, pz, nx, ny, nz, out) => {
             const base = Math.max(0, 1 - py / 1.1);
             out[1] = Math.min(1, out[1] + base * base * 0.5);
@@ -713,8 +717,9 @@ function buildInterior(A, rng, spec, info, t, groundH, upperH, floors) {
       });
       const D = steps * run;
       const H = steps * rise;
-      A.add('concrete_dark', BOX(A), LL(pm, 0, H - 0.1, D + 0.55, 0, sw + 0.1, 0.2, 1.1), {
+      A.add('concrete_dark', BOX_THIN(A), LL(pm, 0, H - 0.1, D + 0.55, 0, sw + 0.1, 0.2, 1.1), {
         masks: [0.4, 0.5, 0.3],
+        detail: true,
       });
       const wp = worldOf(pm, 0, H - 0.1, D + 0.55);
       A.box('concrete', wp[0], wp[1], wp[2], sw + 0.1, 0.2, 1.1, fl.ry ?? 0);

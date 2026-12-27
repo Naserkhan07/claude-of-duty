@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Assembler } from './builder.js';
 import { BUILDINGS, STREET, SET_PIECES, GATE } from './layout.js';
+import { MAPS, getMapMeta, buildCustomMap } from './maps.js';
 import { buildGround } from './ground.js';
 import { buildBuilding, collapseRoof } from './buildings.js';
 import { registerProps } from './props.js';
@@ -68,7 +69,7 @@ const LEVEL_TZ = 1.34;
  * be in range at once: a sweep of the whole playable area at three eye heights
  * puts that at 10 for the world's own lights, plus whatever `fx` keeps live.
  */
-const LIGHT_SLOTS = 20;
+const LIGHT_SLOTS = 10;
 
 /** Spawn points in LEVEL space: [x, z, yaw, tag]. */
 const SPAWNS = [
@@ -89,75 +90,169 @@ export class WorldSystem {
   async init(ctx) {
     this.ctx = ctx;
     this.rng = ctx.rng.fork();
-    const rng = this.rng;
+    this._v = new THREE.Vector3();
+    this._inv = new THREE.Matrix4();
+    this._boxTmp = new THREE.Box3();
+    this._cVec = new THREE.Vector3();
+    this._sVec = new THREE.Vector3();
+    this._groundHeightFn = (x, z) => groundY(x, z);
+    this._isOpenFn = (x, z, m) => isOpen(x, z, m);
+
+    ctx.get('materials').setGroundLevel?.(0);
+    await this._buildMap(ctx.config.map ?? 'market');
+  }
+
+  _specToWorldBox(A, { x, y = 0, z, w, d, h, ry = 0 }, shrink = 0.6) {
+    const ww = Math.max(0.2, w - shrink * 2);
+    const dd = Math.max(0.2, d - shrink * 2);
+    const hh = Math.max(0.4, h - 0.45);
+    const b = new THREE.Box3();
+    const m = new THREE.Matrix4().compose(
+      new THREE.Vector3(x, y + hh * 0.5, z),
+      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry),
+      new THREE.Vector3(ww, hh, dd)
+    );
+    m.premultiply(A.xform);
+    b.min.set(-0.5, -0.5, -0.5);
+    b.max.set(0.5, 0.5, 0.5);
+    b.applyMatrix4(m);
+    return b;
+  }
+
+  async _buildMap(mapId) {
+    const ctx = this.ctx;
+    const rng = this.rng.fork();
     const materials = ctx.get('materials');
     const physics = ctx.peek('physics');
     const render = ctx.peek('render');
+    const meta = getMapMeta(mapId);
+    this.mapId = meta.id;
+    this.mapMeta = meta;
+    ctx.config.map = meta.id;
 
     this.root = new THREE.Group();
     this.root.name = 'world';
     this.root.matrixAutoUpdate = false;
     ctx.scene.add(this.root);
 
-    // Weathering in the shared materials keys off the ground plane.
-    materials.setGroundLevel?.(0);
-
     const t0 = performance.now();
     const A = new Assembler({ materials, rng, render });
     this.A = A;
-    A.setTransform(LEVEL_YAW, LEVEL_TX, LEVEL_TZ);
+    A.setTransform(meta.yaw, meta.tx, meta.tz);
 
     // 1. prototypes first: the level references them by id while it builds
     registerProps(A, rng);
     registerDressingProps(A, rng);
 
-    // 2. ground, then the shells, then what people put in and on them
-    buildGround(A, rng);
+    const custom = buildCustomMap(meta.id, A, rng);
+    let occSpecs = [];
+    let rawSpawns = SPAWNS;
+    let rawBounds = new THREE.Box3(new THREE.Vector3(-62, -2, -62), new THREE.Vector3(62, 26, 62));
 
-    const infos = [];
-    for (const spec of BUILDINGS) {
-      const info = buildBuilding(A, rng, spec);
-      infos.push(info);
-      if (spec.collapse) {
-        collapseRoof(A, rng, spec, info, {
-          x: spec.x + rng.range(-2, 2),
-          z: spec.z + rng.range(-2, 2),
-        });
+    if (custom) {
+      this.buildings = custom.infos;
+      occSpecs = custom.occSpecs;
+      rawSpawns = custom.spawns;
+      rawBounds = custom.bounds;
+      this._groundHeightFn = custom.groundHeight;
+      this._isOpenFn = custom.isOpen;
+      this.bulbs = [];
+      this.lamps = [];
+      this.lampLens = A.mat('lamp_lens');
+      this._lampMix = -1;
+      this._addBallast();
+    } else {
+      // 2. ground, then the shells, then what people put in and on them (Karkh Market)
+      buildGround(A, rng);
+      const infos = [];
+      for (const spec of BUILDINGS) {
+        const info = buildBuilding(A, rng, spec);
+        infos.push(info);
+        if (spec.collapse) {
+          collapseRoof(A, rng, spec, info, {
+            x: spec.x + rng.range(-2, 2),
+            z: spec.z + rng.range(-2, 2),
+          });
+        }
+        if (!spec.enterable && !spec.ruin) {
+          occSpecs.push({ x: spec.x, y: 0, z: spec.z, w: spec.w, d: spec.d, h: info.h });
+        }
       }
+      occSpecs.push(
+        { x: (GATE.xL0 + GATE.xL1) * 0.5, y: 0, z: GATE.z, w: GATE.xL1 - GATE.xL0, d: GATE.depth, h: GATE.hL },
+        { x: (GATE.xR0 + GATE.xR1) * 0.5, y: 0, z: GATE.z, w: GATE.xR1 - GATE.xR0, d: GATE.depth, h: GATE.hR }
+      );
+      this.buildings = infos;
+      this._groundHeightFn = (x, z) => groundY(x, z);
+      this._isOpenFn = (x, z, m) => isOpen(x, z, m);
+
+      buildGate(A, rng);
+      buildPerimeter(A, rng);
+      dressStreet(A, rng);
+      dressBuildings(A, rng, infos);
+      scatterDebris(A, rng);
+      this._addLights(A);
     }
-    this.buildings = infos;
-
-    buildGate(A, rng);
-    buildPerimeter(A, rng);
-    dressStreet(A, rng);
-    dressBuildings(A, rng, infos);
-    scatterDebris(A, rng);
-
-    this._addLights(A);
 
     A.finalize(this.root, physics);
     A.releaseCache();
 
-    // -------------------------------------------------------------- queries --
-    this._v = new THREE.Vector3();
-    this._inv = new THREE.Matrix4().copy(A.xform).invert();
-    this.spawnPoints = SPAWNS.map(([x, z, yaw, tag]) => ({
+    // Upload solid building/container wall occluders into Rust WASM (conservative shrink avoids corner pop)
+    const occBoxes = occSpecs.map((s) => this._specToWorldBox(A, s, 0.6));
+    A.setOccluders(occBoxes);
+
+    // Crisp background horizon fade-out & tight camera far plane (keeps foreground 100% sharp)
+    this._maxViewDist = meta.maxViewDist;
+    if (!ctx.scene.fog || !ctx.scene.fog.isFog) {
+      ctx.scene.fog = new THREE.Fog(meta.fogColor, meta.fogNear, meta.fogFar);
+    } else {
+      ctx.scene.fog.color.setHex(meta.fogColor);
+      ctx.scene.fog.near = meta.fogNear;
+      ctx.scene.fog.far = meta.fogFar;
+    }
+    if (ctx.camera && ctx.camera.far !== meta.maxViewDist + 24) {
+      ctx.camera.far = meta.maxViewDist + 24;
+      ctx.camera.updateProjectionMatrix();
+    }
+
+    this._inv.copy(A.xform).invert();
+    this.spawnPoints = rawSpawns.map(([x, z, yaw, tag]) => ({
       position: A.toWorld(x, 0, z),
-      yaw: yaw + LEVEL_YAW,
+      yaw: yaw + meta.yaw,
       tag,
     }));
-    this.bounds = new THREE.Box3(
-      new THREE.Vector3(-62, -2, -62),
-      new THREE.Vector3(62, 26, 62)
-    ).applyMatrix4(A.xform);
+    this.bounds = rawBounds.clone().applyMatrix4(A.xform);
     this.stats = A.stats;
 
     const ms = performance.now() - t0;
     console.info(
-      `[world] built in ${ms.toFixed(0)}ms — ${(A.stats.staticTris / 1000).toFixed(0)}k static tris, ` +
+      `[world] built "${meta.name}" in ${ms.toFixed(0)}ms — ${(A.stats.staticTris / 1000).toFixed(0)}k static tris, ` +
         `${(A.stats.instTris / 1000).toFixed(0)}k instanced tris in ${A.stats.instances} instances, ` +
-        `${A.stats.drawCalls} draw calls, ${(A.stats.collideTris / 1000).toFixed(1)}k collision tris`
+        `${A.stats.drawCalls} draw calls, ${occBoxes.length} occluders, ${(A.stats.collideTris / 1000).toFixed(1)}k collision tris`
     );
+  }
+
+  /** Hot-swap to another CoD map cleanly in-place without recompiling shaders. */
+  async loadMap(mapId) {
+    const meta = getMapMeta(mapId);
+    const ctx = this.ctx;
+    const physics = ctx.peek('physics');
+    const render = ctx.peek('render');
+
+    for (const h of this.A?.handles ?? []) physics?.removeStatic?.(h);
+    for (const l of this.bulbs ?? []) render?.removeLight?.(l);
+    for (const l of this.lamps ?? []) render?.removeLight?.(l);
+    for (const l of this.A?.lights ?? []) render?.removeLight?.(l.light);
+    this.dispose();
+
+    await this._buildMap(meta.id);
+
+    ctx.peek('render')?._collect?.(ctx.scene);
+    ctx.peek('ai')?.rebuildForMap?.();
+    ctx.peek('player')?.respawn?.(0);
+    ctx.peek('ui')?.minimap?.reset?.();
+    ctx.events?.emit?.('world:map', { id: meta.id, name: meta.name });
+    return meta;
   }
 
   // ----------------------------------------------------------------- lights --
@@ -242,7 +337,8 @@ export class WorldSystem {
     /** Point lights in the scene that are NOT ballast; refreshed periodically. */
     this._pointLights = [];
     this._pointLightsFrame = -1e9;
-    this._lightTarget = LIGHT_SLOTS;
+    this._lastRenderLightsLen = -1;
+    this._lightTarget = this.ctx?.config?.q?.maxPointLights ?? LIGHT_SLOTS;
     this._lightRanges = new Map(); // light -> the cull radius `render` gave it
     this._camPos = new THREE.Vector3();
     this._collectPointLight = (o) => {
@@ -267,11 +363,11 @@ export class WorldSystem {
     const list = this._pointLights;
     if (!list) return;
     const render = this._render ?? (this._render = ctx.peek('render'));
-    // The set of point lights in the scene only changes when a subsystem builds
-    // or frees a pool, so rescanning every frame is pure waste. Every 90 frames
-    // is often enough to catch a pool that appears after boot.
-    if (ctx.time.frame - this._pointLightsFrame >= 90) {
+    const rLen = render?.lights?.length ?? 0;
+    // Refresh immediately whenever render's registered light count changes (e.g. FX LightPool).
+    if (this._lastRenderLightsLen !== rLen || ctx.time.frame - this._pointLightsFrame >= 90) {
       this._pointLightsFrame = ctx.time.frame;
+      this._lastRenderLightsLen = rLen;
       list.length = 0;
       ctx.scene.traverse(this._collectPointLight);
       this._lightRanges.clear();
@@ -281,25 +377,31 @@ export class WorldSystem {
     }
 
     ctx.camera.getWorldPosition(this._camPos);
-    let n = 0;
+    const maxTarget = this.ctx?.config?.q?.maxPointLights ?? LIGHT_SLOTS;
+    const fxSlots = maxTarget <= 6 ? 2 : 4;
+    const maxPractical = Math.max(0, maxTarget - fxSlots);
+    let fixedCount = 0;
+    let practicalCount = 0;
     for (let i = 0; i < list.length; i++) {
       const l = list[i];
       const range = this._lightRanges.get(l);
       if (range === undefined) {
-        // Not registered for distance culling: its owner drives `visible`.
-        if (l.visible === true) n++;
+        if (l.visible === true) fixedCount++;
         continue;
       }
-      // The renderer's test, verbatim: fade = 1 - smoothstep(d, .75r, 1.15r),
-      // light.visible = fade > 0.002.
+      if (range > 30) {
+        // FX pooled flash lights stay permanently visible (intensity 0 when idle).
+        fixedCount++;
+        continue;
+      }
       const d = l.position.distanceTo(this._camPos);
-      if (1 - THREE.MathUtils.smoothstep(d, range * 0.75, range * 1.15) > 0.002) n++;
+      if (1 - THREE.MathUtils.smoothstep(d, range * 0.75, range * 1.15) > 0.002) {
+        if (practicalCount < maxPractical) practicalCount++;
+      }
     }
 
-    // A subsystem can always out-run the pool; adopting the higher count costs
-    // one compile, once, instead of one per crossing.
-    if (n > this._lightTarget) this._lightTarget = n;
-    const want = this._lightTarget - n;
+    this._lightTarget = maxTarget;
+    const want = Math.max(0, maxTarget - (fixedCount + practicalCount));
     const pool = this._ballast;
     for (let i = 0; i < pool.length; i++) {
       const v = i < want;
@@ -310,7 +412,7 @@ export class WorldSystem {
   // ---------------------------------------------------------------- runtime --
   update(dt, ctx) {
     // Distance LOD for the scatter clouds: one bounding-sphere test per batch.
-    this.A?.updateLod(ctx.camera);
+    this.A?.updateLod(ctx.camera, this._maxViewDist ?? 112);
 
     // Street lamps come on as the sun goes down, driven by the sky's real solar
     // altitude rather than a timer, so it is right at any time of day.
@@ -372,12 +474,15 @@ export class WorldSystem {
 
     const prevOverride = scene.overrideMaterial;
     try {
-      // 1. forward lit pass.
-      await this._compile(renderer, scene, camera);
-      // 2. the shadow cascades and 3. the depth/normal/velocity prepass, both of
-      //    which draw this same geometry through an override material.
-      for (const over of [render.csm?.depthMaterial, render.gbuffer?.material]) {
-        if (!over) continue;
+      // 1. forward lit pass (skipped if caller already compiled it via render.prewarmMaterials).
+      if (!ctx?.skipForwardPrewarm) {
+        await this._compile(renderer, scene, camera);
+      }
+      // 2. the shadow cascades (if enabled) and 3. the depth/normal/velocity prepass.
+      const overrides = [];
+      if (render.csm?.enabled && render.csm?.depthMaterial) overrides.push(render.csm.depthMaterial);
+      if (render.needsPrepass && render.gbuffer?.material) overrides.push(render.gbuffer.material);
+      for (const over of overrides) {
         scene.overrideMaterial = over;
         await this._compile(renderer, scene, camera);
       }
@@ -422,13 +527,13 @@ export class WorldSystem {
   /** Analytic floor height. Physics owns the exact answer; this is a hint. */
   groundHeight(x, z) {
     const p = this.worldToLevel(x, 0, z, this._v);
-    return groundY(p.x, p.z);
+    return this._groundHeightFn ? this._groundHeightFn(p.x, p.z) : groundY(p.x, p.z);
   }
 
   /** True where a character can stand outdoors (street, pavement, alley). */
   isOpen(x, z, margin = 0.4) {
     const p = this.worldToLevel(x, 0, z, this._v);
-    return isOpen(p.x, p.z, margin);
+    return this._isOpenFn ? this._isOpenFn(p.x, p.z, margin) : isOpen(p.x, p.z, margin);
   }
 
   dispose() {

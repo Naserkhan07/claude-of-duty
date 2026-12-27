@@ -283,11 +283,12 @@ export function tube(points, profile, opts = {}) {
 
 /** Revolve a 2D profile [[r,y],...] about +Y. */
 export function revolve(profile, seg = 20, opts = {}) {
+  const s = Math.max(6, Math.round(seg * 0.55));
   const rings = [];
   for (let i = 0; i < profile.length; i++) {
     const [r, y] = profile[i];
     const rz = opts.squash ? r * opts.squash : r;
-    rings.push({ pts: ellipseProfile(Math.max(1e-4, r), Math.max(1e-4, rz), seg), o: [0, y, 0] });
+    rings.push({ pts: ellipseProfile(Math.max(1e-4, r), Math.max(1e-4, rz), s), o: [0, y, 0] });
   }
   return loft(rings, opts);
 }
@@ -298,8 +299,8 @@ export function revolve(profile, seg = 20, opts = {}) {
  */
 export function boxRound(hx, hy, hz, opts = {}) {
   const n = opts.n ?? 5;
-  const seg = opts.seg ?? 20;
-  const rows = opts.rows ?? 9;
+  const seg = Math.max(5, Math.round((opts.seg ?? 20) * 0.42));
+  const rows = Math.max(3, Math.round((opts.rows ?? 9) * 0.48));
   const roundY = opts.roundY ?? 0.28;
   const ny = opts.ny ?? 5;
   const rings = [];
@@ -319,8 +320,8 @@ export function boxRound(hx, hy, hz, opts = {}) {
 
 /** Ellipsoid with optional latitude clamp (helmet dome, head, shoulder). */
 export function ellipsoid(rx, ry, rz, opts = {}) {
-  const seg = opts.seg ?? 22;
-  const rows = opts.rows ?? 14;
+  const seg = Math.max(6, Math.round((opts.seg ?? 22) * 0.42));
+  const rows = Math.max(4, Math.round((opts.rows ?? 14) * 0.48));
   const v0 = opts.v0 ?? 0; // 0 = south pole
   const v1 = opts.v1 ?? 1;
   const rings = [];
@@ -345,9 +346,10 @@ export function ellipsoid(rx, ry, rz, opts = {}) {
  */
 export function ribbon(points, width, thick, opts = {}) {
   const half = width * 0.5, ht = thick * 0.5;
+  const seg = Math.max(4, Math.min(opts.seg ?? 8, 4));
   const pts = opts.upright
-    ? superEllipse(ht, half, 4, opts.seg ?? 8)
-    : superEllipse(half, ht, 4, opts.seg ?? 8);
+    ? superEllipse(ht, half, 4, seg)
+    : superEllipse(half, ht, 4, seg);
   return tube(points, () => pts, { ...opts, capStart: true, capEnd: true });
 }
 

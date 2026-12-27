@@ -1,6 +1,12 @@
 import { el, setText, setStyle, clamp, damp, ease } from './util.js';
 
 const PRESETS = ['low', 'medium', 'high', 'ultra'];
+const MAP_CHOICES = [
+  ['market', 'Market'],
+  ['shipment', 'Shipment'],
+  ['rust', 'Rust'],
+  ['shoothouse', 'Killhouse'],
+];
 
 /**
  * Pause / settings menu.
@@ -25,6 +31,17 @@ export class PauseMenu {
     el('div', 'rule', inner);
 
     this.rows = el('div', null, inner);
+
+    // ---- map selector ----------------------------------------------------
+    this.mapBtns = [];
+    const mRow = this._row('Tactical Map');
+    const mSeg = el('div', 'ow-seg', mRow);
+    for (const [id, label] of MAP_CHOICES) {
+      const b = el('button', null, mSeg, label);
+      b.type = 'button';
+      b.addEventListener('click', () => this.selectMap(id));
+      this.mapBtns.push([b, id]);
+    }
 
     // ---- quality preset --------------------------------------------------
     this.qBtns = [];
@@ -79,6 +96,12 @@ export class PauseMenu {
     this.resumeBtn = el('button', 'ow-btn primary', btns, 'Resume');
     this.resumeBtn.type = 'button';
     this.resumeBtn.addEventListener('click', () => this.close());
+    this.lobbyBtn = el('button', 'ow-btn', btns, 'Lobby');
+    this.lobbyBtn.type = 'button';
+    this.lobbyBtn.addEventListener('click', () => {
+      this.close();
+      this.ctx.peek('ui')?.lobby?.show?.();
+    });
     const reset = el('button', 'ow-btn', btns, 'Defaults');
     reset.type = 'button';
     reset.addEventListener('click', () => {
@@ -87,7 +110,7 @@ export class PauseMenu {
       this.ctx.config.invertY = false;
       this.setQuality('ultra');
     });
-    el('div', 'hint', inner, 'ESC RESUME · WASD MOVE · SHIFT SPRINT · R RELOAD · F USE');
+    el('div', 'hint', inner, 'M MAPS · ESC RESUME · WASD MOVE · SHIFT SPRINT · 1-8 WEAPONS · R RELOAD');
 
     this.open = false;
     this.shown = 0;
@@ -132,6 +155,21 @@ export class PauseMenu {
     return api;
   }
 
+  async selectMap(id) {
+    const world = this.ctx.peek('world');
+    if (!world?.loadMap || world.mapId === id) {
+      this.syncFromConfig();
+      return;
+    }
+    try {
+      await world.loadMap(id);
+    } catch (err) {
+      console.warn('[ui] map switch failed', err);
+    }
+    this.syncFromConfig();
+    this.close();
+  }
+
   setQuality(name) {
     try {
       this.ctx.config.setQuality(name);
@@ -144,6 +182,8 @@ export class PauseMenu {
 
   syncFromConfig() {
     const cfg = this.ctx.config;
+    const activeMap = this.ctx.peek('world')?.mapId ?? cfg.map ?? 'market';
+    for (const [b, id] of this.mapBtns ?? []) b.classList.toggle('on', id === activeMap);
     for (let i = 0; i < this.qBtns.length; i++)
       this.qBtns[i].classList.toggle('on', PRESETS[i] === cfg.quality);
     for (const [b, v] of this.invBtns) b.classList.toggle('on', !!cfg.invertY === v);

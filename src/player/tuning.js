@@ -29,31 +29,31 @@ export const STANCE = {
     name: 'stand',
     height: UNITS.playerHeight, // 1.78
     eye: UNITS.playerHeight - UNITS.eyeOffset, // 1.66
-    speed: 4.57,
+    speed: 6.8,
     stepHeight: 0.42,
-    strideLength: 1.48,
+    strideLength: 1.72,
   },
   crouch: {
     name: 'crouch',
     height: UNITS.playerCrouchHeight, // 1.12
     eye: UNITS.playerCrouchHeight - 0.1, // 1.02
-    speed: 2.44,
+    speed: 3.6,
     stepHeight: 0.3,
-    strideLength: 1.05,
+    strideLength: 1.18,
   },
   prone: {
     name: 'prone',
     height: 0.7, // capsule floor: 2 * radius = 0.64
     eye: 0.4,
-    speed: 1.01,
+    speed: 1.7,
     stepHeight: 0.14,
-    strideLength: 0.78,
+    strideLength: 0.86,
   },
 };
 
 export const MOVE = {
-  sprintSpeed: 7.01,
-  tacSprintSpeed: 8.38,
+  sprintSpeed: 10.6,
+  tacSprintSpeed: 13.4,
 
   /** Directional scaling — you are slower sideways and slower still backwards. */
   strafeScale: 0.92,
@@ -66,34 +66,34 @@ export const MOVE = {
    * instant, which is what makes CoD feel "tight". Deceleration is deliberately
    * lower so there is a short slide-off tail instead of a dead stop.
    */
-  groundAccel: 92,
-  groundDecel: 52,
+  groundAccel: 132,
+  groundDecel: 64,
   /** Extra braking when the stick is released entirely. */
-  stopDecel: 30,
+  stopDecel: 38,
   /** Air control: a quarter of ground authority, and it cannot add speed. */
-  airAccelScale: 0.25,
-  airSpeedCap: 3.4,
+  airAccelScale: 0.35,
+  airSpeedCap: 4.8,
   terminalSpeed: 55,
 
   /** Grace windows that hide input/timing error. */
   coyoteTime: 0.09,
   jumpBuffer: 0.13,
-  jumpCooldown: 0.28,
+  jumpCooldown: 0.24,
 
   /** Tactical sprint is a double-tap of sprint, MWII style. */
   tacSprintTapWindow: 0.32,
-  tacSprintMaxTime: 6.0,
-  tacSprintRecovery: 1.6,
+  tacSprintMaxTime: 10.0,
+  tacSprintRecovery: 0.85,
   /** How far off dead-ahead the stick may be before sprint drops. */
   sprintForwardDot: 0.55,
-  sprintStartDelay: 0.05,
+  sprintStartDelay: 0.03,
 
   slide: {
-    entrySpeed: 8.84,
+    entrySpeed: 13.0,
     /** Never slower than this on entry, so a slide always feels like a burst. */
-    minEntry: 6.2,
+    minEntry: 8.6,
     /** Speed at which the slide gives up and becomes a crouch walk. */
-    exitSpeed: 2.95,
+    exitSpeed: 3.8,
     duration: 0.9,
     /**
      * Exponential drag (1/s) plus a linear brake, tuned together so an 8.8 m/s
@@ -254,10 +254,10 @@ export const CAMERA = {
 
 export const HEALTH = {
   max: 100,
-  /** CoD: regen starts ~5 s after the last hit and refills in ~2.5 s. */
-  regenDelay: 4.6,
-  regenRate: 34,
-  regenRamp: 0.55,
+  /** Fast CoD-style regen: kicks in 1.35s after damage and refills rapidly. */
+  regenDelay: 1.35,
+  regenRate: 58,
+  regenRamp: 0.2,
   lowThreshold: 0.36,
   criticalThreshold: 0.18,
   /** Directional damage indicators live this long. */

@@ -53,6 +53,7 @@ uniform vec4 uDisc;               // x sun ang. radius, y moon ang. radius,
 uniform vec3 uGroundAlbedo;
 uniform float uHorizonMurk;       // city haze piled up at eye level
 uniform vec2 uSkyRolloff;         // x knee (scene radiance), y overshoot room
+uniform int uSkyQuality;
 
 float owSkLum( vec3 c ) { return dot( c, vec3( 0.2126, 0.7152, 0.0722 ) ); }
 
@@ -68,17 +69,7 @@ vec3 skAmbientHorizon() { return texture( uSkyAmbientLut, vec2( 0.75, 0.5 ) ).rg
  * of a low sun is orange while the centre stays white.
  */
 vec3 skSunDisc( vec3 rayDir, float theta ) {
-  float R = uDisc.x * uDisc.z;
-  float aa = max( 1.0e-6, fwidth( theta ) );
-  float cover = smoothstep( R + aa, R - aa, theta );
-  if ( cover <= 0.0 ) return vec3( 0.0 );
-  float r = clamp( theta / R, 0.0, 1.0 );
-  float mu = sqrt( max( 0.0, 1.0 - r * r ) );
-  vec3 limb = pow( vec3( mu ), vec3( 0.32, 0.44, 0.58 ) );
-  // Enlarging the disc for readability must not add energy, so divide by the
-  // area factor; bloom then behaves the same as it would at true angular size.
-  return uSunDiscRadiance * limb * cover * skTransmittance( uViewPos, uSunDir )
-         / ( uDisc.z * uDisc.z );
+  return vec3( 0.0 );
 }
 
 /**
@@ -97,23 +88,7 @@ vec3 skSunDisc( vec3 rayDir, float theta ) {
  * else. It is a scattering integral, not a lens flare.
  */
 vec3 skAureole( vec3 rayDir, vec3 lightDir, vec3 irradiance, float cosTheta ) {
-  const float CUT = 0.9135; // cos(24 degrees)
-  if ( cosTheta <= CUT ) return vec3( 0.0 );
-  // Aerosol column along the ray: sigma_s * H / cos(zenith), floored so a ray
-  // at the horizon does not blow up. The floor is small because the aureole of a
-  // *low* sun is the whole point: that is the ramp from the amber core out to
-  // eight or ten degrees that makes a sunset read as a sunset.
-  float mieOd = SK_MIE_S * uMieScale * 0.0012 / max( 0.055, rayDir.y + 0.055 );
-  float excess = max( 0.0, skMiePhase( cosTheta ) - skMiePhase( CUT ) );
-  // 4.2: the LUT holds a bilinear smear of this peak across a one-degree grid,
-  // and this restores what that interpolation threw away. The coefficient is the
-  // one number in the sky that is chosen by eye rather than derived, because what
-  // it is correcting is a sampling error, not a physical quantity — it is set so
-  // the aureole is about a stop over the sky it sits in at eight degrees out,
-  // which is what a photograph of a low sun shows. It carries the sun's own
-  // reddened spectrum through skTransmittance, so the ramp is amber at 19h and
-  // white at noon without a single hand-picked colour anywhere.
-  return irradiance * skTransmittance( uViewPos, rayDir ) * ( excess * mieOd * 4.2 );
+  return vec3( 0.0 );
 }
 
 /**
@@ -202,12 +177,7 @@ vec3 skSample( vec3 rayDir, int quality ) {
   float thetaS = skSafeAcos( cosS );
   float thetaM = skSafeAcos( cosM );
 
-  // Aureoles go in before the discs so the discs sit *inside* their own glow.
-  // Both are driven by the same irradiances that light the scattering, so the
-  // lunar halo ends up the same *fraction* of the moonlit sky as the solar
-  // aureole is of the daylit sky — it scales with the night's exposure for free.
-  col += skAureole( rayDir, uSunDir, uSunIrradiance, cosS );
-  col += skAureole( rayDir, uMoonDir, uMoonIrradiance, cosM );
+  // Clear sky & sun/moon discs with sunrays/aureole removed.
 
   // ---- clouds -------------------------------------------------------------
   // The two decks sit at very different altitudes, so they see very different
@@ -224,16 +194,11 @@ vec3 skSample( vec3 rayDir, int quality ) {
   vec4 cl = skClouds( rayDir, uSunDir, sunLow, sunHigh,
                       uMoonDir, moonLow, moonHigh, ambSky, quality );
 
-  // ---- night sky, BEHIND the decks ---------------------------------------
-  // Stars have to be occluded by cloud. A star seen *through* an opaque cumulus
-  // is the single most obvious tell in a night frame, and it was visible here
-  // because the starfield was added to the sky before the decks were composited
-  // over it — an 0.6-alpha cloud still let 40% of the field through, and the
-  // deck's own radiance at night is so low that 40% of a star is still a star.
-  // The multiplier is above one because a deck that is optically thick enough to
-  // hide its own texture is thick enough to hide a point source completely.
-  vec3 night = skNightSky( rayDir, quality > 0 ? 5 : 3, quality > 0 );
-  col += night * ( 1.0 - clamp( cl.a * 1.9, 0.0, 1.0 ) );
+  // ---- night sky, BEHIND the decks (only evaluated near/after dusk) ------
+  if ( uSunDir.y < -0.04 ) {
+    vec3 night = skNightSky( rayDir, quality > 0 ? 4 : 2, quality > 0 );
+    col += night * ( 1.0 - clamp( cl.a * 1.9, 0.0, 1.0 ) );
+  }
 
   if ( cl.a > 1.0e-4 ) {
     // Aerial perspective on the decks themselves. A cloud twenty kilometres out
@@ -295,7 +260,7 @@ ${SKY_BODY}
 in vec3 vRay;
 layout(location = 0) out vec4 fragColor;
 void main() {
-  fragColor = vec4( skSample( normalize( vRay ), 1 ), 1.0 );
+  fragColor = vec4( skSample( normalize( vRay ), uSkyQuality ), 1.0 );
 }
 `;
 
@@ -332,7 +297,8 @@ export class SkyDome {
       fragmentShader: DOME_FRAG,
       glslVersion: THREE.GLSL3,
       side: THREE.DoubleSide,
-      depthTest: false,
+      depthTest: true,
+      depthFunc: THREE.LessEqualDepth,
       depthWrite: false,
       blending: THREE.NoBlending,
       fog: false,
@@ -342,7 +308,8 @@ export class SkyDome {
     this.mesh = new THREE.Mesh(fullScreenGeometry(), this.material);
     this.mesh.name = 'sky-dome';
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = -10000;
+    // Draw after all opaque world geometry (Early-Z skips ~75% of pixels) and before transparent FX.
+    this.mesh.renderOrder = 999;
     this.mesh.matrixAutoUpdate = false;
     // Render contract: stay out of the prepass, the cascades and contact shadows.
     this.mesh.userData.owNoPrepass = true;

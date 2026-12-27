@@ -76,7 +76,7 @@ export function jacketTorso(nz, p = {}) {
     [1.482, 0.098, 0.080, -0.010, 2.4],
     [1.505, 0.070, 0.066, -0.010, 2.3],
   ];
-  const seg = 26;
+  const seg = 10;
   const rings = S.map(([y, hx, hz, zo, n]) => ({
     pts: superEllipse(hx, hz, n, seg),
     o: [0, y, zo],
@@ -111,7 +111,7 @@ export function jacketTorso(nz, p = {}) {
 
 /** Pelvis / seat block so the hips read solid between jacket hem and trousers. */
 export function pelvis(nz) {
-  const seg = 22;
+  const seg = 8;
   const rings = [
     [0.845, 0.140, 0.100],
     [0.885, 0.148, 0.106],
@@ -127,7 +127,7 @@ export function pelvis(nz) {
 
 /** Collar: a short stand-up band around the neck. */
 export function collar(nz) {
-  const seg = 22;
+  const seg = 8;
   const rings = [
     [1.435, 0.108, 0.092],
     [1.470, 0.090, 0.082],
@@ -165,8 +165,8 @@ export function collar(nz) {
  */
 export function limbTube(nz, a, b, c, radii, opts = {}) {
   const pts = [];
-  const N = opts.rings ?? 11;
-  const segs = opts.seg ?? 14;
+  const N = Math.min(opts.rings ?? 7, 5);
+  const segs = Math.max(5, Math.round((opts.seg ?? 9) * 0.65));
   // sample the two-segment path with a smooth blend around the joint
   const A = new THREE.Vector3(...a), B = new THREE.Vector3(...b), C = new THREE.Vector3(...c);
   const tmp = new THREE.Vector3();
@@ -243,7 +243,7 @@ function radiusAt(radii, t) {
 
 /** Deltoid cap so the shoulder is round rather than a tube end. */
 export function shoulderCap(nz, shoulder, side) {
-  const m = ellipsoid(0.052, 0.064, 0.056, { seg: 18, rows: 12 });
+  const m = ellipsoid(0.052, 0.064, 0.056, { seg: 10, rows: 6 });
   computeNormals(m);
   warp(m, (v) => {
     v.y *= 1.0;
@@ -274,7 +274,7 @@ export function headMesh(nz, base, p = {}) {
     [0.230, 0.038 * w, 0.041, -0.014, 2.4],
     [0.244, 0.012 * w, 0.013, -0.014, 2.4],
   ];
-  const seg = 24;
+  const seg = 10;
   const rings = S.map(([y, hx, hz, zo, n]) => ({
     pts: superEllipse(hx, hz, n, seg),
     o: [base[0], base[1] + y, base[2] + zo],
@@ -325,7 +325,7 @@ export function nose(nz, base) {
     [0.058, 0.092, 0.019, 0.012],
   ];
   const rings = S.map(([y, z, hx, hz]) => ({
-    pts: superEllipse(hx, hz, 2.2, 12),
+    pts: superEllipse(hx, hz, 2.2, 8),
     o: [bx, by + y, bz + z],
   }));
   const m = loft(rings, { capStart: false, capEnd: true });
@@ -335,7 +335,7 @@ export function nose(nz, base) {
 
 /** Ear: a folded flattened ellipsoid. */
 export function ear(nz, base, side) {
-  const m = ellipsoid(0.010, 0.030, 0.020, { seg: 12, rows: 9 });
+  const m = ellipsoid(0.010, 0.030, 0.020, { seg: 7, rows: 5 });
   computeNormals(m);
   warp(m, (v) => {
     v.z += v.y * 0.25;
@@ -347,7 +347,7 @@ export function ear(nz, base, side) {
 
 /** Eyeball: a small dark glossy sphere set into the socket. */
 export function eyeball(base, side) {
-  const m = ellipsoid(0.0125, 0.0125, 0.0125, { seg: 12, rows: 8 });
+  const m = ellipsoid(0.0125, 0.0125, 0.0125, { seg: 6, rows: 4 });
   computeNormals(m);
   place(m, base[0] + side * 0.032, base[1] + 0.0975, base[2] + 0.0665);
   return m;
@@ -375,7 +375,7 @@ export function faceWrap(nz, base, p = {}) {
     [0.076, 0.090, 0.094, -0.002, 2.4],
     [0.086, 0.090, 0.093, -0.006, 2.4],
   ];
-  const seg = 22;
+  const seg = 12;
   const rings = S.map(([y, hx, hz, zo, n]) => ({
     pts: superEllipse(hx, hz, n, seg),
     o: [bx, by + y, bz + zo],
@@ -482,7 +482,7 @@ export function helmet(nz, base, p = {}) {
   const rx = 0.121, ry = 0.158, rz = 0.135;
 
   // --- shell: revolved dome, bottom edge scalloped per angle
-  const seg = 26, rows = 12;
+  const seg = 14, rows = 7;
   const rings = [];
   for (let r = 0; r < rows; r++) {
     const t = r / (rows - 1);
@@ -511,7 +511,7 @@ export function helmet(nz, base, p = {}) {
 
   // --- brim lip: a thin band following the rim
   const lipPts = [];
-  const nLip = 30;
+  const nLip = 16;
   for (let i = 0; i <= nLip; i++) {
     const a = (i / nLip) * Math.PI * 2;
     const sx = Math.sin(a), sz = Math.cos(a);
@@ -533,10 +533,10 @@ export function helmetHardware(nz, base) {
   const cy = by + 0.100;
 
   // NVG shroud on the brow
-  const shroud = boxRound(0.030, 0.012, 0.022, { n: 4, seg: 12, rows: 5, roundY: 0.5 });
+  const shroud = boxRound(0.030, 0.012, 0.022, { n: 4, seg: 6, rows: 3, roundY: 0.5 });
   place(shroud, bx, cy + 0.062, bz + 0.120, -0.50, 0, 0);
   appendMesh(out, shroud);
-  const lug = boxRound(0.009, 0.016, 0.007, { n: 4, seg: 8, rows: 4, roundY: 0.4 });
+  const lug = boxRound(0.009, 0.016, 0.007, { n: 4, seg: 6, rows: 3, roundY: 0.4 });
   place(lug, bx, cy + 0.086, bz + 0.126, -0.50, 0, 0);
   appendMesh(out, lug);
 
@@ -596,7 +596,7 @@ export function chinStrap(base) {
 /** Goggles: pushed up on the shell, or pulled down over the eyes. */
 export function goggles(base, down = false) {
   if (down) return gogglesDown(base);
-  const frame = boxRound(0.082, 0.026, 0.024, { n: 3.2, seg: 20, rows: 6, roundY: 0.5 });
+  const frame = boxRound(0.082, 0.026, 0.024, { n: 3.2, seg: 10, rows: 3, roundY: 0.5 });
   const bx = base[0], by = base[1], bz = base[2];
   place(frame, bx, by + 0.176, bz + 0.098, -0.95, 0, 0);
   bendY(frame, 0.15, 0);
@@ -620,7 +620,7 @@ export function goggles(base, down = false) {
 
 function gogglesDown(base) {
   const bx = base[0], by = base[1], bz = base[2];
-  const frame = boxRound(0.078, 0.028, 0.026, { n: 3.2, seg: 20, rows: 6, roundY: 0.5 });
+  const frame = boxRound(0.078, 0.028, 0.026, { n: 3.2, seg: 10, rows: 3, roundY: 0.5 });
   place(frame, bx, by + 0.098, bz + 0.072, -0.10, 0, 0);
   bendY(frame, 0.115, 0);
   computeNormals(frame);
@@ -645,13 +645,13 @@ function gogglesDown(base) {
 export function goggleLens(base, down = false) {
   if (down) {
     const bx = base[0], by = base[1], bz = base[2];
-    const lens = boxRound(0.071, 0.020, 0.008, { n: 3.0, seg: 18, rows: 5, roundY: 0.6 });
+    const lens = boxRound(0.071, 0.020, 0.008, { n: 3.0, seg: 10, rows: 3, roundY: 0.6 });
     place(lens, bx, by + 0.098, bz + 0.090, -0.10, 0, 0);
     bendY(lens, 0.105, 0);
     computeNormals(lens);
     return lens;
   }
-  const lens = boxRound(0.074, 0.019, 0.008, { n: 3.0, seg: 18, rows: 5, roundY: 0.6 });
+  const lens = boxRound(0.074, 0.019, 0.008, { n: 3.0, seg: 10, rows: 3, roundY: 0.6 });
   const bx = base[0], by = base[1], bz = base[2];
   place(lens, bx, by + 0.176, bz + 0.115, -0.95, 0, 0);
   bendY(lens, 0.14, 0);
@@ -670,7 +670,7 @@ export function headScarf(nz, base) {
   // The skull crown sits at +0.244 in head-local space, so the dome has to reach
   // +0.250 or the bare scalp pokes through the top of the wrap — which is exactly
   // what it looked like: a pink patch on the crown at every distance.
-  const dome = ellipsoid(0.102, 0.146, 0.112, { seg: 22, rows: 12, v0: 0.34, v1: 1 });
+  const dome = ellipsoid(0.102, 0.146, 0.112, { seg: 12, rows: 7, v0: 0.34, v1: 1 });
   computeNormals(dome);
   place(dome, bx, by + 0.104, bz - 0.008);
   displace(dome, (x, y, z) => {
@@ -680,11 +680,11 @@ export function headScarf(nz, base) {
   appendMesh(out, dome);
   // rolled brim
   const pts = [];
-  for (let i = 0; i <= 24; i++) {
-    const a = (i / 24) * Math.PI * 2;
+  for (let i = 0; i <= 14; i++) {
+    const a = (i / 14) * Math.PI * 2;
     pts.push([bx + Math.sin(a) * 0.099, by + 0.118 - Math.max(0, Math.cos(a)) * 0.012, bz - 0.008 + Math.cos(a) * 0.109]);
   }
-  const brim = ribbon(pts, 0.030, 0.016, { seg: 7, up: [0, 1, 0], upright: true });
+  const brim = ribbon(pts, 0.030, 0.016, { seg: 5, up: [0, 1, 0], upright: true });
   computeNormals(brim);
   appendMesh(out, brim);
   // tail down the back
@@ -697,7 +697,7 @@ export function headScarf(nz, base) {
       bz - 0.085 - Math.sin(t * 2.2) * 0.03,
     ]);
   }
-  const tl = tube(tail, (t) => superEllipse(0.052 - t * 0.012, 0.020 + t * 0.006, 3, 12), {
+  const tl = tube(tail, (t) => superEllipse(0.052 - t * 0.012, 0.020 + t * 0.006, 3, 8), {
     capStart: false,
     capEnd: true,
   });
@@ -713,7 +713,7 @@ export function headScarf(nz, base) {
 
 /** One plate: a curved slab with a soft edge. */
 function plate(hx, hy, hz, y, z, tilt, radius) {
-  const m = boxRound(hx, hy, hz, { n: 3.6, seg: 22, rows: 11, roundY: 0.24 });
+  const m = boxRound(hx, hy, hz, { n: 3.6, seg: 12, rows: 5, roundY: 0.24 });
   // taper: a real plate narrows toward the waist and wraps in at the bottom
   warp(m, (v) => {
     const t = Math.max(0, -v.y / hy);
@@ -731,12 +731,12 @@ function plate(hx, hy, hz, y, z, tilt, radius) {
 export function pouch(nz, o) {
   const out = emptyMesh();
   const hx = o.hx ?? 0.038, hy = o.hy ?? 0.055, hz = o.hz ?? 0.030;
-  const body = boxRound(hx, hy, hz, { n: 5.5, seg: 18, rows: 8, roundY: 0.18 });
+  const body = boxRound(hx, hy, hz, { n: 5.5, seg: 8, rows: 4, roundY: 0.18 });
   computeNormals(body);
   displace(body, (x, y, z) => nz.fbm3(x * 40, y * 40, z * 40, 3) * 0.0022);
   appendMesh(out, body);
   // lid
-  const lid = boxRound(hx * 1.03, 0.010, hz * 0.98, { n: 5.5, seg: 18, rows: 4, roundY: 0.5 });
+  const lid = boxRound(hx * 1.03, 0.010, hz * 0.98, { n: 5.5, seg: 8, rows: 2, roundY: 0.5 });
   place(lid, 0, hy - 0.004, (o.lidTilt ? hz * 0.35 : 0) + hz * 0.10, (o.lidTilt ?? 0) - 0.18, 0, 0);
   computeNormals(lid);
   appendMesh(out, lid);
@@ -771,12 +771,12 @@ export function plateCarrier(nz, p = {}) {
 
   // cummerbund wrapping the waist
   const cb = [];
-  const n = 26;
+  const n = 14;
   for (let i = 0; i <= n; i++) {
     const a = (i / n) * Math.PI * 2;
     cb.push([Math.sin(a) * 0.168, 1.152 + Math.cos(a * 2) * 0.005, Math.cos(a) * 0.121 - 0.004]);
   }
-  const band = ribbon(cb, 0.100, 0.022, { seg: 8, up: [0, 1, 0], upright: true });
+  const band = ribbon(cb, 0.100, 0.022, { seg: 5, up: [0, 1, 0], upright: true });
   computeNormals(band);
   displace(band, (x, y, z) => nz.fbm3(x * 34, y * 34, z * 34, 3) * 0.002);
   appendMesh(out, band);
@@ -789,7 +789,7 @@ export function plateCarrier(nz, p = {}) {
       [side * 0.104, 1.462, -0.036],
       [side * 0.092, 1.418, -0.120],
     ];
-    const s = ribbon(pts, 0.076, 0.030, { seg: 8, up: [0, 1, 0] });
+    const s = ribbon(pts, 0.076, 0.030, { seg: 5, up: [0, 1, 0] });
     computeNormals(s);
     displace(s, (x, y, z) => nz.fbm3(x * 34, y * 34, z * 34, 3) * 0.002);
     appendMesh(out, s);
@@ -876,7 +876,7 @@ export function hipPouch(nz, side) {
 /** Knee pad: a curved cap with two elastic straps. */
 export function kneePad(nz, knee, side) {
   const out = emptyMesh();
-  const cap = boxRound(0.064, 0.080, 0.026, { n: 4.5, seg: 18, rows: 9, roundY: 0.42 });
+  const cap = boxRound(0.064, 0.080, 0.026, { n: 4.5, seg: 8, rows: 4, roundY: 0.42 });
   place(cap, 0, 0, 0.052, 0, 0, 0);
   bendY(cap, 0.075, 0.052);
   computeNormals(cap);
@@ -884,11 +884,11 @@ export function kneePad(nz, knee, side) {
   appendMesh(out, cap);
   for (const dy of [-0.056, 0.052]) {
     const pts = [];
-    for (let i = 0; i <= 14; i++) {
-      const a = (i / 14) * Math.PI * 2;
+    for (let i = 0; i <= 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
       pts.push([Math.sin(a) * 0.066, dy, Math.cos(a) * 0.058 + 0.006]);
     }
-    const s = ribbon(pts, 0.016, 0.006, { seg: 6, up: [0, 1, 0], upright: true });
+    const s = ribbon(pts, 0.016, 0.006, { seg: 4, up: [0, 1, 0], upright: true });
     computeNormals(s);
     appendMesh(out, s);
   }
@@ -915,7 +915,7 @@ export function boot(nz, ankle, side) {
     [0.112, 0.040, 0.034, 0.030],
     [0.134, 0.028, 0.022, 0.024],
   ];
-  const seg = 18;
+  const seg = 10;
   const rings = S.map(([z, hx, hy, cy]) => ({
     pts: superEllipse(hx, hy, 2.8, seg),
     o: [ax, ay - 0.088 + cy, az + z],
@@ -933,7 +933,7 @@ export function boot(nz, ankle, side) {
       [ax, ay + 0.070, az - 0.002],
       [ax, ay + 0.125, az + 0.002],
     ],
-    (t) => ellipseProfile(0.056 - 0.004 * t, 0.050 - 0.002 * t, 16),
+    (t) => ellipseProfile(0.056 - 0.004 * t, 0.050 - 0.002 * t, 10),
     { capStart: false, capEnd: false }
   );
   computeNormals(cuff);
@@ -955,14 +955,14 @@ export function bootSole(ankle) {
   ];
   const ax = ankle[0], ay = ankle[1], az = ankle[2];
   const rings = S.map(([z, hx, hy]) => ({
-    pts: superEllipse(hx, hy, 3.6, 16),
+    pts: superEllipse(hx, hy, 3.6, 10),
     o: [ax, ay - 0.088 + hy + 0.001, az + z],
     q: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2),
   }));
   const m = loft(rings, { capStart: true, capEnd: true });
   computeNormals(m);
   // heel block
-  const heel = boxRound(0.036, 0.011, 0.030, { n: 4, seg: 12, rows: 4, roundY: 0.4 });
+  const heel = boxRound(0.036, 0.011, 0.030, { n: 4, seg: 6, rows: 3, roundY: 0.4 });
   place(heel, ax, ay - 0.082, az - 0.056);
   appendMesh(m, heel);
   computeNormals(m);
@@ -1006,7 +1006,7 @@ export function glove(nz, wrist, gripAxis, palmNormal, side) {
   const S = new THREE.Vector3().crossVectors(A, N).normalize(); // across the hand
 
   // palm block
-  const palm = boxRound(0.030, 0.048, 0.022, { n: 3.2, seg: 16, rows: 7, roundY: 0.4 });
+  const palm = boxRound(0.030, 0.048, 0.022, { n: 3.2, seg: 8, rows: 4, roundY: 0.4 });
   const m = new THREE.Matrix4().makeBasis(S, A, N);
   const pos = W.clone().addScaledVector(A, 0.030).addScaledVector(N, -0.006);
   m.setPosition(pos);
@@ -1029,7 +1029,7 @@ export function glove(nz, wrist, gripAxis, palmNormal, side) {
         .addScaledVector(S, side * (0.020 - t * 0.019));
       pts.push([p.x, p.y, p.z]);
     }
-    const fin = tube(pts, (u) => ellipseProfile(0.0115 - u * 0.002, 0.0105 - u * 0.002, 10), {
+    const fin = tube(pts, (u) => ellipseProfile(0.0115 - u * 0.002, 0.0105 - u * 0.002, 6), {
       capStart: true,
       capEnd: true,
     });
@@ -1046,7 +1046,7 @@ export function glove(nz, wrist, gripAxis, palmNormal, side) {
       .addScaledVector(S, side * (-0.026 - u * 0.004));
     tp.push([p.x, p.y, p.z]);
   }
-  const thumb = tube(tp, (u) => ellipseProfile(0.014 - u * 0.003, 0.013 - u * 0.003, 10), {
+  const thumb = tube(tp, (u) => ellipseProfile(0.014 - u * 0.003, 0.013 - u * 0.003, 6), {
     capStart: true,
     capEnd: true,
   });
@@ -1064,10 +1064,113 @@ export function knuckleGuard(wrist, gripAxis, palmNormal) {
   const A = new THREE.Vector3(...gripAxis).normalize();
   const N = new THREE.Vector3(...palmNormal).normalize();
   const S = new THREE.Vector3().crossVectors(A, N).normalize();
-  const g = boxRound(0.026, 0.024, 0.007, { n: 3.4, seg: 14, rows: 5, roundY: 0.5 });
+  const g = boxRound(0.026, 0.024, 0.007, { n: 3.4, seg: 8, rows: 3, roundY: 0.5 });
   const m = new THREE.Matrix4().makeBasis(S, A, N);
   m.setPosition(W.clone().addScaledVector(A, 0.050).addScaledVector(N, 0.020));
   computeNormals(g);
   transformMesh(g, m);
   return g;
+}
+
+/* ================================================================== */
+/* Tactical CoD operator silhouette gear                              */
+/* ================================================================== */
+
+/** Dual-tube ANVIS/PVS-31 night vision mount folded cleanly on helmet brow. */
+export function nvgMount(base) {
+  const bx = base[0], by = base[1], bz = base[2];
+  const cy = by + 0.100;
+  const housing = emptyMesh();
+  const lens = emptyMesh();
+
+  // Articulated J-arm bracket off the NVG shroud
+  const arm = boxRound(0.012, 0.010, 0.030, { n: 4, seg: 6, rows: 2, roundY: 0.3 });
+  place(arm, bx, cy + 0.095, bz + 0.145, -0.58, 0, 0);
+  appendMesh(housing, arm);
+  const bridge = boxRound(0.044, 0.008, 0.010, { n: 4, seg: 6, rows: 2, roundY: 0.3 });
+  place(bridge, bx, cy + 0.122, bz + 0.158, -0.55, 0, 0);
+  appendMesh(housing, bridge);
+
+  // Twin cylindrical optic tubes (tilted slightly upward like active MW rigs)
+  for (const side of [-1, 1]) {
+    const ox = bx + side * 0.032;
+    const t = tube(
+      [
+        [ox, cy + 0.118, bz + 0.122],
+        [ox, cy + 0.148, bz + 0.168],
+      ],
+      () => ellipseProfile(0.0155, 0.0155, 8),
+      { capStart: true, capEnd: false }
+    );
+    computeNormals(t);
+    appendMesh(housing, t);
+
+    // Objective glass ring at front tip
+    const ring = ellipsoid(0.014, 0.014, 0.006, { seg: 8, rows: 4 });
+    place(ring, ox, cy + 0.149, bz + 0.170, -0.58, 0, 0);
+    appendMesh(lens, ring);
+  }
+  return { housing, lens };
+}
+
+/** Peltor-style tactical headset + boom mic inside helmet ear scallops. */
+export function tacticalHeadset(base) {
+  const bx = base[0], by = base[1], bz = base[2];
+  const cy = by + 0.100;
+  const out = emptyMesh();
+  for (const side of [-1, 1]) {
+    const cup = boxRound(0.017, 0.038, 0.030, { n: 2.8, seg: 8, rows: 3, roundY: 0.6 });
+    place(cup, bx + side * 0.096, cy - 0.012, bz - 0.004, 0, side * 0.08, side * 0.06);
+    appendMesh(out, cup);
+    const stalk = boxRound(0.005, 0.022, 0.006, { n: 3, seg: 6, rows: 2 });
+    place(stalk, bx + side * 0.102, cy + 0.022, bz - 0.004, 0, 0, -side * 0.25);
+    appendMesh(out, stalk);
+  }
+  // Left-cheek comms boom mic
+  const boom = tube(
+    [
+      [bx + 0.096, cy - 0.022, bz + 0.008],
+      [bx + 0.084, cy - 0.046, bz + 0.056],
+      [bx + 0.036, cy - 0.062, bz + 0.082],
+    ],
+    () => ellipseProfile(0.0035, 0.0035, 5),
+    { capStart: true, capEnd: true }
+  );
+  computeNormals(boom);
+  appendMesh(out, boom);
+  return out;
+}
+
+/** Contoured hydration / assault pack strapped to back of plate carrier. */
+export function assaultPack(nz) {
+  const out = emptyMesh();
+  const main = boxRound(0.115, 0.158, 0.068, { n: 3.6, seg: 10, rows: 4, roundY: 0.35 });
+  place(main, 0, 1.24, -0.175, -0.06, 0, 0);
+  bendY(main, 0.26, -0.12);
+  computeNormals(main);
+  displace(main, (x, y, z) => nz.fbm3(x * 34, y * 34, z * 34, 2) * 0.0028);
+  appendMesh(out, main);
+
+  const sub = boxRound(0.095, 0.082, 0.034, { n: 3.8, seg: 8, rows: 3, roundY: 0.3 });
+  place(sub, 0, 1.15, -0.222, -0.04, 0, 0);
+  bendY(sub, 0.26, -0.12);
+  computeNormals(sub);
+  appendMesh(out, sub);
+  return out;
+}
+
+/** Drop-leg tactical pistol holster + straps on outer right thigh. */
+export function thighHolster(nz, hip, side = -1) {
+  const out = emptyMesh();
+  const shell = boxRound(0.026, 0.082, 0.046, { n: 3.4, seg: 8, rows: 3, roundY: 0.25 });
+  place(shell, hip[0] + side * 0.086, hip[1] - 0.18, 0.014, 0.04, side * 0.12, -side * 0.08);
+  computeNormals(shell);
+  appendMesh(out, shell);
+  for (const dy of [-0.15, -0.21]) {
+    const loop = boxRound(0.072, 0.013, 0.074, { n: 2.2, seg: 10, rows: 2 });
+    place(loop, hip[0] + side * 0.012, hip[1] + dy, 0.008);
+    computeNormals(loop);
+    appendMesh(out, loop);
+  }
+  return out;
 }

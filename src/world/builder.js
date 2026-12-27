@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Accum, trs } from './util.js';
 import { PALETTE } from './palette.js';
+import { wasmInitOccluders, wasmInitChunks, wasmCullChunks } from '../core/wasm.js';
 
 /**
  * WORLD — the assembler.
@@ -23,6 +24,9 @@ import { PALETTE } from './palette.js';
 
 const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const _m = new THREE.Matrix4();
+const _vp = new THREE.Matrix4();
+const _planes = new Float32Array(24);
+const _frustum = new THREE.Frustum();
 const _xm = new THREE.Matrix4();
 const _v = new THREE.Vector3();
 const _sph = new THREE.Sphere();
@@ -36,7 +40,7 @@ const _UP = new THREE.Vector3(0, 1, 0);
  * little better but multiplies draw calls through the prepass and four shadow
  * cascades, which is the wrong trade at this map size.
  */
-const CHUNK = 64;
+const CHUNK = 128;
 
 export class Assembler {
   constructor({ materials, rng, render }) {
@@ -50,7 +54,13 @@ export class Assembler {
     this._geoCache = new Map(); // kit piece key -> BufferGeometry
     this.lights = [];
     this.meshes = [];
+    this.staticDetail = [];
     this.lodGroups = [];
+    this._lastCullPos = new THREE.Vector3(1e9, 1e9, 1e9);
+    this._occMeshes = [];
+    this._cullIdx = 0;
+    this._cullPending = false;
+    this.lodStats = { occluded: 0, visibleChunks: 0, totalChunks: 0 };
     /**
      * LEVEL -> WORLD. The map is authored around a street running down -Z, then
      * placed in the world so the canonical hero camera looks straight along it.
@@ -128,14 +138,44 @@ export class Assembler {
   }
 
   // --------------------------------------------------------- static batch --
-  /** Merge a transformed geometry into the batch for `key`. */
+  /** Merge transformed geometry into lean West/East + Z-band spatial chunks for low draw calls + WASM occlusion culling. */
   add(key, geo, matrix = null, opts = null) {
-    let a = this._static.get(key);
-    if (!a) {
-      a = new Accum(`world:${key}`);
-      this._static.set(key, a);
+    const xm = this._x(matrix);
+    let bucket = key;
+    if (opts?.detail) {
+      const z = xm ? xm.elements[14] : 0;
+      const sz = z >= 12 ? 2 : z >= -16 ? 1 : 0;
+      bucket = `${key}#d${sz}`;
+    } else if (matrix && xm && key !== 'sand' && key !== 'road_dust') {
+      const x = xm.elements[12];
+      const z = xm.elements[14];
+      const sz = z >= 12 ? 2 : z >= -16 ? 1 : 0;
+      if (
+        key === 'plaster_cream' ||
+        key === 'plaster_sand' ||
+        key === 'plaster_blue' ||
+        key === 'plaster_pink' ||
+        key === 'concrete' ||
+        key === 'brick' ||
+        key === 'wood_dark'
+      ) {
+        const sx = x >= 0 ? 1 : 0;
+        bucket = `${key}#s${sx}${sz}`;
+      } else {
+        bucket = `${key}#z${sz}`;
+      }
     }
-    a.add(geo, this._x(matrix), opts);
+    let entry = this._static.get(bucket);
+    if (!entry) {
+      entry = {
+        key,
+        detail: !!opts?.detail,
+        cullable: key !== 'sand' && key !== 'road_dust',
+        acc: new Accum(`world:${bucket}`),
+      };
+      this._static.set(bucket, entry);
+    }
+    entry.acc.add(geo, xm, opts);
     return this;
   }
 
@@ -317,9 +357,11 @@ export class Assembler {
   /** Build the meshes, add them to `root`, register collision with physics. */
   finalize(root, physics) {
     // --- merged static geometry ---
-    for (const [key, acc] of this._static) {
+    for (const entry of this._static.values()) {
+      const { key, detail, cullable, acc } = entry;
       if (acc.empty) continue;
       const geo = acc.build();
+      if (detail || cullable) geo.computeBoundingBox();
       const mesh = new THREE.Mesh(geo, this.mat(key));
       mesh.name = `world_${key}`;
       mesh.castShadow = true;
@@ -330,6 +372,14 @@ export class Assembler {
       mesh.updateMatrix();
       root.add(mesh);
       this.meshes.push(mesh);
+      if (detail) {
+        mesh.userData.owStaticLod = 28;
+        this.staticDetail.push(mesh);
+      }
+      if ((detail || cullable) && geo.boundingBox) {
+        mesh.userData.owWorldBox = geo.boundingBox;
+        this._occMeshes.push(mesh);
+      }
       this.stats.staticTris += geo.index.count / 3;
       this.stats.drawCalls++;
     }
@@ -342,12 +392,13 @@ export class Assembler {
         continue;
       }
       const buckets = new Map();
-      if (p.chunk && n > 24) {
+      // Partition prop batches into 2D spatial quadrants so frustum & occlusion culling
+      // skip behind-camera and behind-wall prop clouds cleanly.
+      const splitThresh = p.maxDist > 0 && p.maxDist < 42 ? 180 : 9999;
+      if (p.chunk && n > splitThresh) {
         for (let i = 0; i < n; i++) {
           const m = p.matrices[i];
-          const gx = Math.floor(m.elements[12] / CHUNK);
-          const gz = Math.floor(m.elements[14] / CHUNK);
-          const k = gx * 97 + gz;
+          const k = (m.elements[12] >= 0 ? 1 : 0) | (m.elements[14] >= 0 ? 2 : 0);
           let b = buckets.get(k);
           if (!b) buckets.set(k, (b = []));
           b.push(i);
@@ -357,6 +408,7 @@ export class Assembler {
       }
 
       const mat = this.mat(p.key);
+      const geoR = p.geo.boundingSphere?.radius ?? 1.0;
       for (const list of buckets.values()) {
         const im = new THREE.InstancedMesh(p.geo, mat, list.length);
         im.name = `prop_${p.id}`;
@@ -381,6 +433,11 @@ export class Assembler {
         for (let j = 0; j < list.length; j++) im.setMatrixAt(j, p.matrices[list[j]]);
         im.instanceMatrix.needsUpdate = true;
         im.computeBoundingSphere();
+        im.computeBoundingBox();
+        if (im.boundingBox) {
+          im.userData.owWorldBox = im.boundingBox;
+          this._occMeshes.push(im);
+        }
         im.updateMatrix();
         root.add(im);
         this.meshes.push(im);
@@ -390,6 +447,24 @@ export class Assembler {
         this.stats.instTris += tri * list.length;
         if (p.maxDist > 0) {
           im.userData.owLodDist = p.maxDist;
+          if (list.length >= 16) {
+            const origMat = new Float32Array(im.instanceMatrix.array);
+            const origCol = im.instanceColor ? new Float32Array(im.instanceColor.array) : null;
+            const centers = new Float32Array(list.length * 3);
+            for (let j = 0; j < list.length; j++) {
+              const o = j * 16;
+              centers[j * 3] = origMat[o + 12];
+              centers[j * 3 + 1] = origMat[o + 13];
+              centers[j * 3 + 2] = origMat[o + 14];
+            }
+            im.userData.owCull = {
+              origMat,
+              origCol,
+              centers,
+              count: list.length,
+              maxDistSq: (p.maxDist + geoR) ** 2,
+            };
+          }
           this.lodGroups.push(im);
         }
       }
@@ -422,31 +497,180 @@ export class Assembler {
       root.add(light);
       this.render?.addLight?.(light, opts);
     }
+
+    // Upload cullable chunk AABBs into Rust WASM for frustum + wall-occlusion culling
+    const nc = this._occMeshes.length;
+    const cb = new Float32Array(nc * 6);
+    for (let i = 0; i < nc; i++) {
+      const b = this._occMeshes[i].userData.owWorldBox;
+      const o = i * 6;
+      cb[o] = b.min.x;
+      cb[o + 1] = b.min.y;
+      cb[o + 2] = b.min.z;
+      cb[o + 3] = b.max.x;
+      cb[o + 4] = b.max.y;
+      cb[o + 5] = b.max.z;
+    }
+    this._occBounds = cb;
+    wasmInitChunks(cb);
+    this.lodStats.totalChunks = nc;
+
     return this;
   }
 
-  /** Distance LOD for prop clouds: cheap, per-mesh, no per-frame allocation. */
-  updateLod(camera) {
-    for (let i = 0; i < this.lodGroups.length; i++) {
-      const im = this.lodGroups[i];
+  /** Upload conservative solid building/wall occluder AABBs (world space) to Rust WASM. */
+  setOccluders(occluderBoxes) {
+    const arr = new Float32Array(occluderBoxes.length * 6);
+    for (let i = 0; i < occluderBoxes.length; i++) {
+      const b = occluderBoxes[i];
+      const o = i * 6;
+      arr[o] = b.min.x;
+      arr[o + 1] = b.min.y;
+      arr[o + 2] = b.min.z;
+      arr[o + 3] = b.max.x;
+      arr[o + 4] = b.max.y;
+      arr[o + 5] = b.max.z;
+    }
+    this._occOccluders = arr;
+    wasmInitOccluders(arr);
+  }
+
+  syncWasm() {
+    if (this._occBounds) wasmInitChunks(this._occBounds);
+    if (this._occOccluders) wasmInitOccluders(this._occOccluders);
+  }
+
+  /**
+   * True forward-frustum + wall-occlusion culling via Rust WASM (zero pop-in in front of eyes):
+   * - Everything visible inside the camera cone stays 100% solid while panning.
+   * - Chunks behind the camera, behind solid buildings/walls, or beyond horizon cutoff are culled.
+   */
+  updateLod(camera, maxViewDist = 112) {
+    const cx = camera.position.x;
+    const cy = camera.position.y;
+    const cz = camera.position.z;
+    const first = this._lastCullPos.x > 1e8;
+
+    const nc = this._occMeshes.length;
+    if (nc > 0) {
+      _vp.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      _frustum.setFromProjectionMatrix(_vp);
+      const pl = _frustum.planes;
+      for (let i = 0; i < 6; i++) {
+        const o = i * 4;
+        _planes[o] = pl[i].normal.x;
+        _planes[o + 1] = pl[i].normal.y;
+        _planes[o + 2] = pl[i].normal.z;
+        _planes[o + 3] = pl[i].constant;
+      }
+      const res = wasmCullChunks(cx, cy, cz, maxViewDist * maxViewDist, _planes);
+      if (res) {
+        const { occluded, visPtr, u8 } = res;
+        let visCount = 0;
+        for (let i = 0; i < nc; i++) {
+          const m = this._occMeshes[i];
+          let v = u8[visPtr + i] === 1;
+          if (v && m.userData.owStaticLod) {
+            if (m.userData.owWorldBox.distanceToPoint(camera.position) > m.userData.owStaticLod) v = false;
+          }
+          if (v && m.userData.owLodDist && m.boundingSphere) {
+            const d = _v.copy(camera.position).distanceTo(m.boundingSphere.center) - m.boundingSphere.radius;
+            if (d > m.userData.owLodDist) v = false;
+          }
+          m.visible = v;
+          if (v) visCount++;
+        }
+        this.lodStats.occluded = occluded;
+        this.lodStats.visibleChunks = visCount;
+      }
+    }
+
+    const dxCam = cx - this._lastCullPos.x;
+    const dyCam = cy - this._lastCullPos.y;
+    const dzCam = cz - this._lastCullPos.z;
+    const distSq = dxCam * dxCam + dyCam * dyCam + dzCam * dzCam;
+
+    if (first || distSq > 5.0) {
+      this._lastCullPos.set(cx, cy, cz);
+      this._cullPending = true;
+      this._cullIdx = 0;
+    }
+    if (!this._cullPending) return;
+
+    const total = this.lodGroups.length;
+    const budget = first ? total : 12;
+    let done = 0;
+    while (this._cullIdx < total && done < budget) {
+      const im = this.lodGroups[this._cullIdx++];
+      done++;
       const s = im.boundingSphere;
       if (!s) continue;
       _sph.copy(s);
+      const maxD = im.userData.owLodDist;
       const d = _v.copy(camera.position).distanceTo(_sph.center) - _sph.radius;
-      im.visible = d < im.userData.owLodDist;
+      if (d >= maxD) {
+        im.visible = false;
+        continue;
+      }
+      const cull = im.userData.owCull;
+      if (!cull) {
+        continue;
+      }
+      const { origMat, origCol, centers, count, maxDistSq } = cull;
+      const dstMat = im.instanceMatrix.array;
+      const dstCol = im.instanceColor?.array ?? null;
+      let vis = 0;
+      for (let j = 0; j < count; j++) {
+        const c3 = j * 3;
+        const dx = centers[c3] - cx;
+        const dy = centers[c3 + 1] - cy;
+        const dz = centers[c3 + 2] - cz;
+        if (dx * dx + dy * dy + dz * dz <= maxDistSq) {
+          if (vis !== j || im.count !== count) {
+            const sOff = j * 16;
+            const dOff = vis * 16;
+            for (let k = 0; k < 16; k++) dstMat[dOff + k] = origMat[sOff + k];
+            if (dstCol && origCol) {
+              const v3 = vis * 3;
+              dstCol[v3] = origCol[c3];
+              dstCol[v3 + 1] = origCol[c3 + 1];
+              dstCol[v3 + 2] = origCol[c3 + 2];
+            }
+          }
+          vis++;
+        }
+      }
+      if (vis !== im.count) {
+        im.count = vis;
+        if (vis > 0) {
+          im.instanceMatrix.clearUpdateRanges?.();
+          im.instanceMatrix.addUpdateRange?.(0, vis * 16);
+          im.instanceMatrix.needsUpdate = true;
+          if (im.instanceColor) {
+            im.instanceColor.clearUpdateRanges?.();
+            im.instanceColor.addUpdateRange?.(0, vis * 3);
+            im.instanceColor.needsUpdate = true;
+          }
+        }
+      }
+      im.visible = vis > 0;
     }
+    if (this._cullIdx >= total) this._cullPending = false;
   }
 
   dispose() {
     this.releaseCache();
     for (const m of this.meshes) {
+      if (m.userData?.owCull) m.userData.owCull = null;
       // instanced meshes share a prototype geometry — the prototype frees it
       if (!m.isInstancedMesh) m.geometry?.dispose();
       m.parent?.remove(m);
     }
     for (const c of this.collisionRoot?.children ?? []) c.geometry?.dispose();
     this.meshes.length = 0;
+    this.staticDetail.length = 0;
     this.lodGroups.length = 0;
+    this._occMeshes.length = 0;
     for (const p of this._protos.values()) p.geo?.dispose();
     this._protos.clear();
     this._static.clear();

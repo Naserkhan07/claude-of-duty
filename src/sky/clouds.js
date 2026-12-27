@@ -199,8 +199,8 @@ vec4 skClouds( vec3 rayDir,
 
   if ( rayDir.y < -0.008 ) return vec4( 0.0 );
 
-  int octD = quality > 0 ? 6 : 3;
-  int octL = quality > 0 ? 4 : 2;
+  int octD = quality >= 2 ? 6 : 3;
+  int octL = quality >= 2 ? 4 : 2;
   // Cirrus gets two octaves where the cumulus gets six, and that is not a
   // performance decision. This deck is twenty kilometres away, where one screen
   // pixel covers thirty metres of it; an octave finer than that is pure aliasing,
@@ -254,13 +254,9 @@ vec4 skClouds( vec3 rayDir,
       // thirds of the sky behind it.
       float a = clamp( d * uCloudParams2.y * fade, 0.0, 0.70 );
 
-      // Optically thin: mostly forward scatter plus whatever the sky gives back.
-      // Cirrus sit above most of the aerosol, so they keep far more blue than
-      // the cumulus below them — which is exactly why a sunset goes pink up high
-      // and orange-grey lower down.
-      float fwd = skHG( cosSun, 0.74 ) * 3.2 + 0.60;
-      vec3 col = ( sunHigh * fwd + moonHigh * ( skHG( cosMoon, 0.68 ) * 2.8 + 0.55 ) )
-                 / SK_PI + ambient * 0.85;
+      // Forward solar ray glare removed — diffuse sky scatter only
+      float fwd = 0.78;
+      vec3 col = ( sunHigh * fwd + moonHigh * 0.65 ) / SK_PI + ambient * 0.85;
       cirrus = vec4( col, a );
     }
   }
@@ -306,8 +302,8 @@ vec4 skClouds( vec3 rayDir,
         float powder = 1.0 - exp( -thick * 5.5 );
         float rim = pow( clamp( 1.0 - d, 0.0, 1.0 ), 2.0 );
 
-        float fwdS = skHG( cosSun, 0.62 ) * 4.0 + 0.62;
-        float fwdM = skHG( cosMoon, 0.60 ) * 3.4 + 0.55;
+        float fwdS = 0.85;
+        float fwdM = 0.72;
 
         vec3 direct = sunLow * ( lit * ( 0.55 + 0.45 * powder ) * fwdS + rim * lit * 0.9 );
         direct += moonLow * ( litM * ( 0.55 + 0.45 * powder ) * fwdM + rim * litM * 0.9 );

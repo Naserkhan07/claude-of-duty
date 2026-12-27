@@ -73,7 +73,7 @@ void main() {
   float t = skRaySphere( pos, dir, SK_TOP_R );
   if ( t <= 0.0 ) { fragColor = vec4( 0.0, 0.0, 0.0, 1.0 ); return; }
 
-  const float STEPS = 40.0;
+  const float STEPS = 24.0;
   float dt = t / STEPS;
   vec3 od = vec3( 0.0 );
   for ( float i = 0.0; i < STEPS; i += 1.0 ) {
@@ -93,8 +93,8 @@ ${TRANSMITTANCE_LOOKUP_GLSL}
 in vec2 vUv;
 layout(location = 0) out vec4 fragColor;
 
-const float MS_STEPS = 20.0;
-const int SQRT_SAMPLES = 8;
+const float MS_STEPS = 14.0;
+const int SQRT_SAMPLES = 6;
 
 void main() {
   float mu = vUv.x * 2.0 - 1.0;
@@ -194,7 +194,7 @@ void main() {
   vec3 moonDir = vec3( cm * sin( uMoonRelAz ), sin( uMoonAltitude ), -cm * cos( uMoonRelAz ) );
 
   vec3 lum = skRaymarchSky( uViewPos, rayDir, sunDir, uSunIrradiance,
-                            moonDir, uMoonIrradiance, 40.0 );
+                            moonDir, uMoonIrradiance, 24.0 );
   fragColor = vec4( lum, 1.0 );
 }
 `;

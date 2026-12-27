@@ -18,10 +18,10 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   vec2 p = uv * P + uSeed * 13.7;
 
   // ---- base tone: pour variation, wet/dry patches, cement bloom ----
-  float macro = owFbm01(p * 0.5, P * 0.5, 4, 0.58);
-  float mid   = owFbm01(owWarp(p * 2.0, P * 2.0, 0.7, 3), P * 2.0, 5, 0.5);
-  float fine  = owFbm01(p * 18.0, P * 18.0, 4, 0.5);
-  float micro = owFbm01(p * 26.0, P * 26.0, 3, 0.5);
+  float macro = owFbm01(p * 0.5, P * 0.5, 3, 0.58);
+  float mid   = owFbm01(owWarp(p * 2.0, P * 2.0, 0.7, 2), P * 2.0, 3, 0.5);
+  float fine  = owFbm01(p * 18.0, P * 18.0, 3, 0.5);
+  float micro = fine;
 
   vec3 cLight = owSRGB(vec3(0.520, 0.512, 0.492));
   vec3 cMid   = owSRGB(vec3(0.395, 0.392, 0.385));
@@ -29,14 +29,9 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   vec3 c = mix(cMid, cLight, smoothstep(0.35, 0.85, macro));
   c = mix(c, cDark, smoothstep(0.55, 0.95, mid) * 0.55);
   c *= 0.93 + 0.14 * fine;
-  // The 0.1-1 m band — see the long note in PLASTER. Pour blotching and the
-  // wash of dirt that runs over any concrete left outdoors.
-  // contrast-expanded: see the note in PLASTER
-  float pourB = owFbm01(owWarp(p * 1.5 + 8.3, P * 1.5, 0.6, 3), P * 1.5, 4, 0.58);
-  pourB = clamp((pourB - 0.5) * 2.5 + 0.5, 0.0, 1.0);
+  float pourB = clamp((mid - 0.5) * 2.5 + 0.5, 0.0, 1.0);
   c *= 0.82 + 0.38 * pourB;
-  float wash = owFbm01(p * 7.0 + 2.0, P * 7.0, 4, 0.5);
-  wash = clamp((wash - 0.5) * 2.2 + 0.5, 0.0, 1.0);
+  float wash = clamp((fine - 0.5) * 2.2 + 0.5, 0.0, 1.0);
   c *= 0.925 + 0.155 * wash;
 
   h = 0.62 + (fine - 0.5) * 0.035 + (mid - 0.5) * 0.05;
@@ -49,7 +44,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   float aggShape = smoothstep(0.46, 0.10, agg.x);
   float aggRnd = agg.z;
   // Only some chips break the surface.
-  float aggExposed = aggShape * step(0.74, owFbm01(p * 3.0 + 5.0, P * 3.0, 3, 0.5) + aggRnd * 0.35);
+  float aggExposed = aggShape * step(0.74, mid + aggRnd * 0.35);
   h += aggExposed * 0.022 * (0.5 + aggRnd);
   c = mix(c, mix(owSRGB(vec3(0.335, 0.320, 0.300)), owSRGB(vec3(0.560, 0.545, 0.505)), aggRnd), aggExposed * 0.7);
   rough += aggExposed * 0.07 * (aggRnd - 0.5);
@@ -71,8 +66,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   c = mix(c, c * 0.86, sandTrough * 0.34);
 
   // ---- air pockets / bug holes from the pour ----
-  vec4 pores = owWorley(p * 22.0, P * 22.0, 1.0);
-  float pore = smoothstep(0.26, 0.0, pores.x) * step(0.84, pores.w);
+  float pore = smoothstep(0.26, 0.0, sand.x) * step(0.84, sand.w);
   h -= pore * 0.055;
   ao -= pore * 0.55;
   rough += pore * 0.10;
@@ -96,7 +90,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   c *= 1.0 - seam * 0.16 * formAmt;
   // cement bled along the seam and set lighter
   float bleed = (1.0 - smoothstep(0.0, 0.10, abs(bf - 0.02))) * 0.5 * formAmt;
-  c = mix(c, cLight * 1.05, bleed * 0.35 * owFbm01(p * 8.0, P * 8.0, 3, 0.5));
+  c = mix(c, cLight * 1.05, bleed * 0.35 * fine);
 
   // tie holes, plugged, one every other board
   vec2 tf = fract(vec2(uv.x * 3.0, boards * 0.5)) - 0.5;
@@ -114,14 +108,12 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   ao -= joint * 0.55;
   c = mix(c, cDark * 0.62, joint * 0.65);
   // trowel arcs left by the power float
-  float swirl = owFbm01(owWarp(p * 1.1 + 3.0, P * 1.1, 1.4, 3), P * 1.1, 3, 0.6);
+  float swirl = mid;
   rough -= jointAmt * smoothstep(0.35, 0.85, swirl) * 0.10;
   c *= 1.0 - jointAmt * smoothstep(0.4, 0.9, swirl) * 0.07;
 
   // ---- structural cracks: branch from the seams and corners ----
-  float crk = owCracks(p * 2.6, P * 2.6, 0.85, 0.028, 0.50);
-  float crkFine = owCracks(p * 7.0 + 31.0, P * 7.0, 0.9, 0.020, 0.60) * 0.55;
-  float crack = clamp(crk + crkFine, 0.0, 1.0);
+  float crack = clamp(owCracks(p * 2.6, P * 2.6, 0.85, 0.028, 0.50), 0.0, 1.0);
   h -= crack * 0.12;
   ao -= crack * 0.45;
   c = mix(c, cDark * 0.80, crack * 0.42);
@@ -131,7 +123,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   vec4 sp = owWorley(p * 1.1 + 7.3, P * 1.1, 0.9);
   float spallCell = step(0.90, sp.w);
   float spall = spallCell * smoothstep(0.44, 0.16, sp.x) *
-                smoothstep(0.42, 0.62, owFbm01(p * 4.0 + 2.0, P * 4.0, 4, 0.5));
+                smoothstep(0.42, 0.62, mid);
   h -= spall * 0.13;
   ao -= spall * 0.35;
   c = mix(c, mix(cDark, cMid, aggRnd) * 0.88, spall * 0.8);
@@ -142,11 +134,11 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
 
   // ---- small chips: 2-5 cm bites out of the skin showing darker, wetter
   //      concrete plus the sand fraction underneath (~3% of the surface) ----
-  vec4 ck = owWorley(owWarp(p * 5.6 + 19.0, P * 5.6, 0.6, 3), P * 5.6, 0.95);
+  vec4 ck = owWorley(p * 5.6 + 19.0, P * 5.6, 0.95);
   float ckSel = step(0.90, ck.w);
   float ckSize = 0.20 + 0.16 * ck.z;
   float ckShape = smoothstep(ckSize, ckSize * 0.3,
-                             ck.x * (0.72 + 0.56 * owFbm01(p * 16.0, P * 16.0, 3, 0.5)));
+                             ck.x * (0.72 + 0.56 * fine));
   float chip = ckSel * ckShape;
   c = mix(c, mix(c * 0.74, mix(cDark, cMid, sand.z), 0.5), chip * 0.85);
   h -= chip * 0.045;
@@ -156,10 +148,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   c *= 1.0 + ckLip * 0.10;
 
   // ---- staining: rain runoff, soot, rust bleed from rebar ----
-  // Only ~3:1 stretched and shallow: the long runs come from the runtime
-  // weather layer, which knows where the sills and ledges are. A 10:1 stretch
-  // baked into the tile at full strength just reads as wood veneer.
-  float streak = owFbm01(vec2(p.x * 6.0, p.y * 2.0), vec2(P.x * 6.0, P.y * 2.0), 5, 0.55);
+  float streak = owFbm01(vec2(p.x * 6.0, p.y * 2.0), vec2(P.x * 6.0, P.y * 2.0), 3, 0.55);
   float runoff = smoothstep(0.58, 0.95, streak) * (0.35 + 0.65 * smoothstep(0.2, 0.8, macro));
   c *= 1.0 - runoff * 0.14;
   rough += runoff * 0.05;
@@ -217,30 +206,25 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   vec2 BP = vec2(24.0);
 
   // ---------------- mortar ----------------
-  float mSand = owFbm01(p * 20.0, P * 20.0, 4, 0.5);
+  float mSand = owFbm01(p * 20.0, P * 20.0, 3, 0.5);
   vec4 mGrain = owWorley(p * 24.0, P * 24.0, 1.0);
-  float mortarRough = owFbm01(p * 20.0, P * 20.0, 4, 0.55);
+  float mortarRough = mSand;
   vec3 mortarCol = mix(owSRGB(vec3(0.400, 0.388, 0.362)), owSRGB(vec3(0.278, 0.272, 0.260)),
                        smoothstep(0.3, 0.8, mortarRough));
   mortarCol *= 0.84 + 0.32 * mSand;
-  mortarCol *= 0.88 + 0.24 * owFbm01(p * 6.0, P * 6.0, 4, 0.6);
   mortarCol = mix(mortarCol, owSRGB(vec3(0.235, 0.228, 0.215)), smoothstep(0.5, 0.06, mGrain.x) * 0.40);
-  mortarCol = mix(mortarCol, owSRGB(vec3(0.520, 0.505, 0.470)), smoothstep(0.30, 0.02, owWorley(p * 25.0 + 4.0, P * 25.0, 1.0).x) * 0.35);
+  mortarCol = mix(mortarCol, owSRGB(vec3(0.520, 0.505, 0.470)), smoothstep(0.30, 0.02, mGrain.x) * step(0.5, mGrain.w) * 0.35);
 
-  // some joints are struck flush, some are raked deep, some crumbled out.
-  // 0.10-0.15 of a 0.055 m relief = 5-8 mm of real recess.
   float jointDepth = 0.10 + 0.05 * owFbm01(p * 1.2, P * 1.2, 3, 0.5);
-  float crumble = smoothstep(0.62, 0.86, owFbm01(p * 9.0 + 4.0, P * 9.0, 4, 0.5));
+  float crumble = smoothstep(0.62, 0.86, mSand);
   jointDepth += crumble * 0.09;
-  // the mortar bed itself is not flat — it holds the trowel's sand texture
   float mortarH = -(mSand - 0.5) * 0.018 - smoothstep(0.5, 0.0, mGrain.x) * 0.012;
 
   // ---------------- brick face ----------------
-  float faceN = owFbm01(bp * 2.2, BP, 5, 0.5);
-  float faceFine = owFbm01(bp * 5.0, BP * 2.0, 4, 0.5);
+  float faceN = owFbm01(bp * 2.2, BP, 3, 0.5);
+  float faceFine = owFbm01(bp * 6.5, BP * 3.0, 3, 0.5);
   vec4 facePore = owWorley(bp * 7.0, BP * 3.5, 1.0);
-  // Pits cluster instead of forming an even dot grid, and their size varies.
-  float poreCluster = smoothstep(0.42, 0.78, owFbm01(bp * 3.0 + 8.0, BP * 1.5, 4, 0.55));
+  float poreCluster = smoothstep(0.42, 0.78, faceN);
   float pore = smoothstep(0.26 + 0.16 * facePore.z, 0.0, facePore.x) * step(0.55, facePore.w) * poreCluster;
 
   // Colour families: red stock, dark burnt header, pale sand-lime, brown.
@@ -262,7 +246,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   // bp is per-brick, and a brick is only ~170 texels wide, so bp*26 was 78
   // cycles across it — 2.2 texels a cycle. This is the band that has to still
   // be there at 0.5 m, so it is authored at 7 texels and given more contrast.
-  float faceGrain = owFbm01(bp * 8.0, BP * 4.0, 4, 0.55);
+  float faceGrain = faceFine;
   brick *= 0.87 + 0.26 * faceGrain;
   brick = mix(brick, brick * 1.22, smoothstep(0.55, 0.9, faceFine) * 0.5);
   // dark iron spots and sand inclusions
@@ -277,7 +261,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   // Broken arrises: ~5% of the edge length is knocked off, deep enough to
   // catch a shadow, showing pale raw clay under the fired skin.
   float edgeD = min(dxj / JX, dyj / JY);
-  float chipNoise = owFbm01(bp * 6.0 + 3.0, BP * 3.0, 4, 0.5);
+  float chipNoise = faceFine;
   float chip = smoothstep(1.7, 0.30, edgeD) * smoothstep(0.60, 0.80, chipNoise) * step(0.66, rnd3.z);
   faceH -= chip * 0.17;
   brick = mix(brick, brick * 0.72 + owSRGB(vec3(0.20, 0.13, 0.09)), chip * 0.65);
@@ -297,24 +281,22 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   metal = 0.0;
 
   // mortar smeared over the brick edge by the trowel
-  float smear = smoothstep(0.5, 1.0, 1.0 - face) * smoothstep(0.55, 0.9, owFbm01(p * 14.0, P * 14.0, 4, 0.5));
+  float smear = smoothstep(0.5, 1.0, 1.0 - face) * smoothstep(0.55, 0.9, mSand);
   c = mix(c, mortarCol * 1.05, smear * 0.5);
 
   // ---------------- weathering over the whole wall ----------------
-  // The 0.1-1 m band — see the long note in PLASTER.
-  float soilB = owFbm01(owWarp(p * 1.8 + 27.0, P * 1.8, 0.6, 3), P * 1.8, 4, 0.58);
+  float soilB = owFbm01(owWarp(p * 1.8 + 27.0, P * 1.8, 0.6, 2), P * 1.8, 3, 0.58);
   soilB = clamp((soilB - 0.5) * 2.5 + 0.5, 0.0, 1.0);
   c *= 0.845 + 0.33 * soilB;
 
   // efflorescence: salt bloom, strongest around joints
-  float efflo = smoothstep(0.62, 0.96, owFbm01(owWarp(p * 2.6, P * 2.6, 0.8, 3), P * 2.6, 4, 0.5));
+  float efflo = smoothstep(0.62, 0.96, soilB);
   efflo *= mix(1.0, 0.35, m);
   c = mix(c, owSRGB(vec3(0.66, 0.652, 0.632)), efflo * 0.5);
   rough += efflo * 0.10;
 
-  // soot / rain runoff — short, shallow and only ~3:1 stretched; the long runs
-  // are added at runtime where a real ledge sheds water.
-  float streak = owFbm01(vec2(p.x * 7.0, p.y * 2.3), vec2(P.x * 7.0, P.y * 2.0), 5, 0.55);
+  // soot / rain runoff — short, shallow and only ~3:1 stretched
+  float streak = owFbm01(vec2(p.x * 7.0, p.y * 2.3), vec2(P.x * 7.0, P.y * 2.0), 3, 0.55);
   float runoff = smoothstep(0.50, 0.92, streak);
   c *= 1.0 - runoff * 0.16;
 
@@ -342,9 +324,9 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
 
   // trowel: broad sweeps, anisotropic, with a fine skim on top
   vec2 sw = owShear(p * 1.5, 1.0, 3.0);
-  float trowel = owFbm01(sw, owShearPer(P * 1.5, 3.0), 5, 0.55);
-  float skim   = owFbm01(p * 12.0, P * 12.0, 5, 0.5);
-  float micro  = owFbm01(p * 24.0, P * 24.0, 3, 0.5);
+  float trowel = owFbm01(sw, owShearPer(P * 1.5, 3.0), 3, 0.55);
+  float skim   = owFbm01(p * 12.0, P * 12.0, 3, 0.5);
+  float micro  = skim;
   float macro  = owFbm01(p * 0.6, P * 0.6, 3, 0.6);
 
   vec3 cBase = owSRGB(vec3(0.598, 0.578, 0.538));
@@ -366,7 +348,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   // lifted off. This is the mid-frequency signal that separates plaster from
   // paint at 2-5 m — without it the wall is one value plus a sprinkle of specks.
   vec2 lapUv = owShear(p * 0.7, 1.0, 1.0);
-  float lapF = lapUv.y + owFbm01(p * 1.1, P * 1.1, 3, 0.6) * 1.4;
+  float lapF = lapUv.y + macro * 1.4;
   float lapI = floor(lapF);
   float lapT = fract(lapF);
   float lapR = owHash11(lapI * 1.71 + uSeed * 2.3);
@@ -386,15 +368,13 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   // 0-1, so writing 0.86 + 0.30 * n gives a +/-6% wash and not the +/-20%
   // the numbers suggest — the same trap the macro layer documents. Every band
   // here is re-centred and expanded before it is used.
-  float dampB = owFbm01(owWarp(p * 1.6 + 3.7, P * 1.6, 0.7, 3), P * 1.6, 4, 0.58);
+  float dampB = owFbm01(owWarp(p * 1.6 + 3.7, P * 1.6, 0.7, 2), P * 1.6, 3, 0.58);
   dampB = clamp((dampB - 0.5) * 2.6 + 0.5, 0.0, 1.0);
   c *= 0.80 + 0.42 * dampB;
   rough += (dampB - 0.5) * 0.12;
-  float soil2 = owFbm01(owWarp(p * 3.4 + 21.0, P * 3.4, 0.55, 3), P * 3.4, 4, 0.55);
-  soil2 = clamp((soil2 - 0.5) * 2.4 + 0.5, 0.0, 1.0);
+  float soil2 = clamp((owFbm01(p * 3.4 + 21.0, P * 3.4, 3, 0.55) - 0.5) * 2.4 + 0.5, 0.0, 1.0);
   c *= 0.875 + 0.26 * soil2;
-  float wash = owFbm01(p * 8.0 + 6.0, P * 8.0, 4, 0.5);
-  wash = clamp((wash - 0.5) * 2.2 + 0.5, 0.0, 1.0);
+  float wash = clamp((skim - 0.5) * 2.2 + 0.5, 0.0, 1.0);
   c *= 0.925 + 0.155 * wash;
   float lapEdge = (1.0 - smoothstep(0.0, 0.05, lapT)) * (0.35 + 0.65 * lapR);
   h += lapEdge * 0.022 - (lapR - 0.5) * 0.014;
@@ -417,18 +397,9 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   c = mix(c, c * 0.84, trough * 0.40);
 
   // pinholes from the float
-  vec4 ph = owWorley(p * 22.0, P * 22.0, 1.0);
-  float hole = smoothstep(0.24, 0.0, ph.x) * step(0.80, ph.w);
+  float hole = smoothstep(0.24, 0.0, tooth.x) * step(0.80, tooth.w);
   h -= hole * 0.06;
   ao -= hole * 0.4;
-
-  // hairline crazing — a fine, wide-spread net
-  float hair = owCracks(p * 9.0, P * 9.0, 0.9, 0.016, 0.52);
-  hair += owCracks(p * 16.0 + 6.0, P * 16.0, 0.95, 0.015, 0.62) * 0.5;
-  hair = clamp(hair, 0.0, 1.0);
-  h -= hair * 0.030;
-  ao -= hair * 0.18;
-  c = mix(c, c * 0.80, hair * 0.45);
 
   // structural cracks — few, wide, branching
   float crack = owCracks(p * 4.5 + 17.0, P * 4.5, 0.8, 0.018, 0.62);
@@ -437,12 +408,11 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   c = mix(c, owSRGB(vec3(0.300, 0.278, 0.250)), crack * 0.8);
 
   // blown plaster: patches spalled off, revealing render/brick beneath
-  float blowMask = owFbm01(owWarp(p * 1.05 + 9.0, P * 1.05, 1.1, 3), P * 1.05, 4, 0.55);
+  float blowMask = dampB * 0.65 + owFbm01(p * 1.05 + 9.0, P * 1.05, 3, 0.55) * 0.35;
   float blow = smoothstep(0.775, 0.845, blowMask);
   float blowEdge = smoothstep(0.745, 0.790, blowMask) - blow;
-  vec3 substrate = mix(owSRGB(vec3(0.360, 0.245, 0.195)), owSRGB(vec3(0.430, 0.400, 0.360)),
-                       owFbm01(p * 9.0, P * 9.0, 4, 0.5));
-  substrate *= 0.85 + 0.3 * owFbm01(p * 20.0, P * 20.0, 3, 0.5);
+  vec3 substrate = mix(owSRGB(vec3(0.360, 0.245, 0.195)), owSRGB(vec3(0.430, 0.400, 0.360)), skim);
+  substrate *= 0.85 + 0.3 * skim;
   c = mix(c, substrate, blow * 0.85);
   h -= blow * 0.13;
   ao -= blow * 0.26;
@@ -451,21 +421,14 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   c += blowEdge * 0.06;
   h += blowEdge * 0.02;
 
-  // ---- chipped patches: 6-9 cm flakes knocked off the skim, showing the darker
-  //      browncoat. Deliberately FEWER and LARGER than a fine speckle: a dense
-  //      sprinkle of 3 cm dark dots on a facade reads as fly dirt, not as damage,
-  //      and it is the one thing that survives at every distance and so gives the
-  //      whole wall a screen-space texture.
-  vec4 ck = owWorley(owWarp(p * 4.2 + 13.0, P * 4.2, 0.6, 3), P * 4.2, 0.95);
+  // ---- chipped patches
+  vec4 ck = owWorley(p * 4.2 + 13.0, P * 4.2, 0.95);
   float ckSel = step(0.930, ck.w);
   float ckSize = 0.22 + 0.20 * ck.z;
-  float ckShape = smoothstep(ckSize, ckSize * 0.3,
-                             ck.x * (0.70 + 0.60 * owFbm01(p * 16.0, P * 16.0, 3, 0.5)));
+  float ckShape = smoothstep(ckSize, ckSize * 0.3, ck.x * (0.70 + 0.60 * skim));
   float chip = ckSel * ckShape;
-  // The browncoat is the same family as the finish, just darker and coarser —
-  // a chip is a shallow flake, not a hole punched in the wall.
   vec3 coat = mix(c, owSRGB(vec3(0.392, 0.336, 0.284)), 0.52);
-  coat *= 0.90 + 0.20 * owFbm01(p * 18.0, P * 18.0, 3, 0.5);
+  coat *= 0.90 + 0.20 * skim;
   c = mix(c, coat, chip * 0.58);
   h -= chip * 0.05;
   ao -= chip * 0.26;
@@ -475,15 +438,14 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   h += ckLip * 0.010;
 
   // water staining: tide marks and slow brown bleed
-  float stain = owFbm01(vec2(p.x * 1.6, p.y * 3.2), vec2(P.x * 1.6, P.y * 3.0), 5, 0.6);
+  float stain = owFbm01(vec2(p.x * 1.6, p.y * 3.2), vec2(P.x * 1.6, P.y * 3.0), 3, 0.6);
   float tide = smoothstep(0.60, 0.78, stain) * (1.0 - smoothstep(0.78, 0.94, stain));
   c = mix(c, owSRGB(vec3(0.400, 0.330, 0.245)), tide * 0.45);
   c *= 1.0 - smoothstep(0.50, 0.95, stain) * 0.34;
   rough += tide * 0.05;
 
   // black mould in the damp corners
-  float mould = smoothstep(0.72, 0.95, owFbm01(p * 4.0 + 25.0, P * 4.0, 5, 0.6)) *
-                smoothstep(0.45, 0.8, stain);
+  float mould = smoothstep(0.72, 0.95, soil2) * smoothstep(0.45, 0.8, stain);
   c = mix(c, owSRGB(vec3(0.085, 0.090, 0.080)), mould * 0.7);
   rough += mould * 0.08;
 

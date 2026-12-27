@@ -29,6 +29,7 @@ import {
   EPS,
 } from './math.js';
 import { surfaceIndex, guessSurface, LAYER } from './surfaces.js';
+import { uploadBvhToWasm, wasmBvhRaycast, wasmBvhRaycastAny, wasmBvhQueryAabb } from '../core/wasm.js';
 
 const BINS = 12;
 const LEAF_SIZE = 6;
@@ -243,6 +244,7 @@ export class StaticWorld {
     this.aabb.maxx = gmaxx; this.aabb.maxy = gmaxy; this.aabb.maxz = gmaxz;
 
     this._buildNodes(total);
+    this._wasmUploaded = uploadBvhToWasm(this);
     this.dirty = false;
     this.version++;
     this.buildMs = (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
@@ -438,6 +440,10 @@ export class StaticWorld {
    * backface exit hit.
    */
   raycast(ox, oy, oz, dx, dy, dz, maxDist, mask, out, ignoreObject = -1) {
+    if (this._wasmUploaded) {
+      const res = wasmBvhRaycast(ox, oy, oz, dx, dy, dz, maxDist, mask, out, ignoreObject);
+      if (res !== null) return res;
+    }
     out.hit = false;
     if (this.nodeCount === 0 || this.triCount === 0) return false;
     const ix = 1 / (dx !== 0 ? dx : 1e-30);
@@ -534,6 +540,10 @@ export class StaticWorld {
 
   /** Any-hit shadow/visibility ray. Cheaper: no ordering, first hit wins. */
   raycastAny(ox, oy, oz, dx, dy, dz, maxDist, mask) {
+    if (this._wasmUploaded) {
+      const res = wasmBvhRaycastAny(ox, oy, oz, dx, dy, dz, maxDist, mask);
+      if (res !== null) return res;
+    }
     if (this.nodeCount === 0) return false;
     const ix = 1 / (dx !== 0 ? dx : 1e-30);
     const iy = 1 / (dy !== 0 ? dy : 1e-30);
@@ -582,6 +592,13 @@ export class StaticWorld {
   queryAabb(minx, miny, minz, maxx, maxy, maxz, mask) {
     this._candCount = 0;
     if (this.nodeCount === 0) return 0;
+    if (this._wasmUploaded) {
+      const wn = wasmBvhQueryAabb(minx, miny, minz, maxx, maxy, maxz, mask, this._cand);
+      if (wn >= 0) {
+        this._candCount = wn;
+        return wn;
+      }
+    }
     const nb = this.nodeBounds;
     const meta = this.nodeMeta;
     const idx = this.triIndex;

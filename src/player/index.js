@@ -188,6 +188,8 @@ export class PlayerSystem {
     on('damage:dealt', (e) => this._onDamageDealt(e));
     on('explosion', (e) => this._onExplosion(e));
     on('bullet:impact', (e) => this._onBulletImpact(e));
+    this._deathT = 0;
+    this._wasDead = false;
 
     console.info(
       `[player] spawn ${spawn.feet.x.toFixed(1)}, ${spawn.feet.y.toFixed(2)}, ` +
@@ -281,9 +283,30 @@ export class PlayerSystem {
     this._drainMovementEvents();
     this.health.update(dt);
 
-    this.rig.update(dt, this.movement, this.health);
-    if (this.controlEnabled) this.rig.applyTo(ctx.camera);
-    else this.rig.forward.set(0, 0, -1).applyQuaternion(ctx.camera.quaternion);
+    if (this.health.dead) {
+      if (!this._wasDead) {
+        this._wasDead = true;
+        this.setControlEnabled(false);
+      }
+      this._deathT = Math.min(1, this._deathT + dt * 2.4);
+      const k = 1 - (1 - this._deathT) ** 3;
+      const pos = this.movement.renderPosition;
+      ctx.camera.position.set(pos.x, pos.y + lerp(STANCE.stand.eye, 0.34, k), pos.z);
+      ctx.camera.rotation.set(
+        clamp(this.movement.pitch + 0.16 * k, -CAMERA.pitchLimit, CAMERA.pitchLimit),
+        this.movement.yaw,
+        0.52 * k,
+        'YXZ'
+      );
+      ctx.camera.updateMatrixWorld();
+      this.rig.forward.set(0, 0, -1).applyQuaternion(ctx.camera.quaternion);
+    } else {
+      this._wasDead = false;
+      this._deathT = 0;
+      this.rig.update(dt, this.movement, this.health);
+      if (this.controlEnabled) this.rig.applyTo(ctx.camera);
+      else this.rig.forward.set(0, 0, -1).applyQuaternion(ctx.camera.quaternion);
+    }
 
     this.lowHealthPass?.sync(this.health);
     this._syncHitbox();
@@ -654,17 +677,46 @@ export class PlayerSystem {
     this._prev.state = '';
   }
 
-  respawn(index = 0) {
+  respawn(index = -1) {
     const world = this.ctx.peek('world');
-    const sp = world?.spawn?.(index);
+    const spawns = world?.spawnPoints ?? [];
+    let sp = null;
+    if (index < 0 && spawns.length > 0) {
+      // Pick a random ground-level spawn location away from live enemies
+      const ai = this.ctx.peek('ai');
+      const liveEnemies = ai?.agents?.filter((a) => a.alive) ?? [];
+      const groundSpawns = spawns.filter((cand) => {
+        const gy = this.physics.groundHeight(cand.position.x, cand.position.z, 2.4);
+        return (Number.isFinite(gy) ? gy : cand.position.y) <= 1.2;
+      });
+      const basePool = groundSpawns.length ? groundSpawns : spawns;
+      const safe = [];
+      for (const cand of basePool) {
+        let minD = Infinity;
+        for (const e of liveEnemies) {
+          const d = cand.position.distanceTo(e.position);
+          if (d < minD) minD = d;
+        }
+        if (minD >= 10) safe.push(cand);
+      }
+      const pool = safe.length ? safe : basePool;
+      sp = pool[Math.floor(Math.random() * pool.length)];
+    } else {
+      sp = world?.spawn?.(index < 0 ? 0 : index);
+    }
     this.health.reset(true);
+    this._wasDead = false;
+    this._deathT = 0;
+    this.setControlEnabled(true);
+    this.ctx.peek('weapons')?.refillGrenades?.();
     if (!sp?.position) return;
-    const gy = this.physics.groundHeight(sp.position.x, sp.position.z, sp.position.y + 6);
+    const gy = this.physics.groundHeight(sp.position.x, sp.position.z, 2.4);
     const feetY = Number.isFinite(gy) ? gy + 0.03 : sp.position.y;
     this.movement.yaw = sp.yaw ?? 0;
     this.movement.pitch = 0;
     this.movement.teleport(sp.position.x, feetY, sp.position.z);
     this.rig.reset(STANCE.stand.eye);
+    this.ctx.events.emit('player:respawn', { position: sp.position });
   }
 
   /** Named states for dev overlays and future shots. */

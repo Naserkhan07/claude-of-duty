@@ -12,6 +12,7 @@ import { Minimap } from './minimap.js';
 import { WorldMarkers } from './markers.js';
 import { Prompt, Banner } from './prompts.js';
 import { PauseMenu } from './menu.js';
+import { DeployLobby, DeathScreen } from './lobby.js';
 import { CombatDemo } from './demo.js';
 
 const MAX_BLIPS = 48;
@@ -90,7 +91,12 @@ export class UiSystem {
     this.ammo = new AmmoPanel(this.chromeLayer);
     this.prompt = new Prompt(this.chromeLayer);
     this.banner = new Banner(this.chromeLayer);
+    this.commsBox = el('div', 'ow-comms', this.chromeLayer);
+    this.commsLines = el('div', null, this.commsBox);
+    this.commsHint = el('div', 'ow-comms-hint', this.commsBox, '[X] WORLD PING · [M] LOBBY');
     this.menu = new PauseMenu(this.root, ctx);
+    this.lobby = new DeployLobby(this.root, ctx);
+    this.death = new DeathScreen(this.root, ctx, this.lobby);
 
     this.health.onBeat = (i) => this.sfx('heartbeat', 0.35 + i * 0.5);
 
@@ -225,6 +231,18 @@ export class UiSystem {
       });
     });
 
+    on('player:death', () => {
+      this.state.health = 0;
+      this.state.scoreThem++;
+      this.killfeed.push({ attacker: 'ENEMY', victim: 'YOU', headshot: false, attackerFriendly: false });
+      this.death?.show?.();
+    });
+
+    on('player:respawn', () => {
+      this.state.health = 100;
+      this.death?.hide?.();
+    });
+
     on('explosion', (e) => {
       if (!e?.position) return;
       this._tmp.copy(e.position).sub(this._playerPos());
@@ -239,6 +257,22 @@ export class UiSystem {
       if (e.sprinting !== undefined) s.sprint = !!e.sprinting;
       if (e.stance !== undefined) s.crouch = e.stance === 'crouch' || e.stance === 'prone';
     });
+
+    on('world:map', () => {
+      this.minimap.reset();
+      this._bakeFrame = 19;
+      this.lobby?.sync?.();
+      this.death?.hide?.();
+    });
+
+    on('net:chat', () => this._renderComms());
+    on('modes:changed', () => this._renderComms());
+
+    // Open Battle Royale / Battlefield Deployment Lobby on startup for interactive play.
+    const autoDeploy = new URLSearchParams(location.search).get('autodeploy') === '1';
+    if (!ctx.config.deterministic && !autoDeploy) {
+      this.lobby.show();
+    }
 
     this.resize(ctx.canvas.clientWidth || innerWidth, ctx.canvas.clientHeight || innerHeight, ctx);
     this._prevPos.copy(this._playerPos());
@@ -405,16 +439,27 @@ export class UiSystem {
     const s = this.state;
     s.time = t.elapsed;
 
-    // ---- pause -----------------------------------------------------------
+    // ---- lobby / death / pause -------------------------------------------
     if (ctx.input.enabled && !ctx.input.frozen) {
-      if (ctx.input.actionPressed('pause')) this.menu.toggle();
-      // Losing pointer lock mid-match is the same intent as pressing Escape.
-      if (ctx.input.pointerLocked) this._hadPointerLock = true;
-      else if (this._hadPointerLock && !this.menu.open) {
+      if (ctx.input.pressed('KeyM') && !this.death.open) {
+        if (this.lobby.open) this.lobby.deploy();
+        else {
+          if (this.menu.open) this.menu.close();
+          this.lobby.show();
+        }
+      } else if (ctx.input.actionPressed('pause') && !this.lobby.open && !this.death.open) {
+        this.menu.toggle();
+      }
+      // Only auto-pause when pointer lock is lost during active unpaused play.
+      if (this.menu.open || this.lobby.open || this.death.open) this._hadPointerLock = false;
+      else if (ctx.input.pointerLocked) this._hadPointerLock = true;
+      else if (this._hadPointerLock) {
         this._hadPointerLock = false;
         this.menu.show();
       }
     }
+    this.lobby.update(rawDt);
+    this.death.update(rawDt);
     this.menu.update(rawDt);
 
     // ---- external state --------------------------------------------------
@@ -497,8 +542,9 @@ export class UiSystem {
     const heading = (Math.atan2(fx, -fz) * 180) / Math.PI;
 
     // ---- widgets ---------------------------------------------------------
-    const hudGoal = this.hudTarget * (this.menu.open ? 0.15 : 1);
-    this.hudVisible = damp(this.hudVisible, hudGoal, 10, rawDt);
+    const overlayOpen = this.menu.open || this.lobby.open || this.death.open;
+    const hudGoal = this.hudTarget * (this.lobby.open ? 0 : overlayOpen ? 0.15 : 1);
+    this.hudVisible = this.lobby.open ? 0 : damp(this.hudVisible, hudGoal, 10, rawDt);
     setStyle(this.chromeLayer, 'opacity', this.hudVisible.toFixed(3));
     setStyle(this.worldLayer, 'opacity', this.hudVisible.toFixed(3));
     setStyle(this.centreLayer, 'opacity', this.hudVisible.toFixed(3));
@@ -516,9 +562,17 @@ export class UiSystem {
     this._buildCompassObjectives(pos);
     this.compass.update(heading, this._compassObjs);
 
-    this.markers.updateObjectives(this._objectives, ctx.camera, this.vw, this.vh, this.k);
+    const net = ctx.peek('net');
+    if (net?.worldPings?.length) {
+      const merged = [...this._objectives];
+      for (const p of net.worldPings) merged.push({ position: p.position, label: 'PING', name: p.label });
+      this.markers.updateObjectives(merged, ctx.camera, this.vw, this.vh, this.k);
+    } else {
+      this.markers.updateObjectives(this._objectives, ctx.camera, this.vw, this.vh, this.k);
+    }
     this.markers.updateGrenades(dt, ctx.camera, this.vw, this.vh, this.k);
     this.markers.updateDamage(dt, ctx.camera, this.vw, this.vh, this.k);
+    this._renderComms();
 
     // ---- minimap ---------------------------------------------------------
     if (!this.minimap.bakeDone && ++this._bakeFrame > 6 && this._bakeFrame % 20 === 0) {
@@ -549,19 +603,54 @@ export class UiSystem {
     if (this.demo?.active) return; // demo drives its own contacts
     const ai = this.ctx.peek('ai');
     const list = typeof ai?.getHudActors === 'function' ? ai.getHudActors() : ai?.actors ?? null;
-    if (!Array.isArray(list)) return;
     let n = 0;
-    for (let i = 0; i < list.length && n < MAX_BLIPS; i++) {
-      const a = list[i];
-      const p = a?.position ?? a?.pos;
-      if (!p || a.alive === false || a.dead === true) continue;
-      const b = this._blips[n++];
-      b.x = p.x;
-      b.z = p.z;
-      b.kind = a.friendly ? 'friend' : 'enemy';
-      b.heading = a.heading ?? (a.yaw !== undefined ? (a.yaw * 180) / Math.PI : 0);
+    if (Array.isArray(list)) {
+      for (let i = 0; i < list.length && n < MAX_BLIPS; i++) {
+        const a = list[i];
+        const p = a?.position ?? a?.pos;
+        if (!p || a.alive === false || a.dead === true) continue;
+        const b = this._blips[n++];
+        b.x = p.x;
+        b.z = p.z;
+        b.kind = a.friendly ? 'friend' : 'enemy';
+        b.heading = a.heading ?? (a.yaw !== undefined ? (a.yaw * 180) / Math.PI : 0);
+      }
+    }
+    const net = this.ctx.peek('net');
+    if (net?.peers?.size) {
+      for (const [, p] of net.peers) {
+        if (n >= MAX_BLIPS) break;
+        const b = this._blips[n++];
+        b.x = p.pos.x;
+        b.z = p.pos.z;
+        b.kind = 'friend';
+        b.heading = (p.yaw * 180) / Math.PI;
+      }
     }
     this._blipCount = n;
+  }
+
+  _renderComms() {
+    if (!this.commsLines) return;
+    const net = this.ctx.peek('net');
+    const modes = this.ctx.peek('modes');
+    const ping = net ? `${net.pingMs}MS` : '--';
+    const peers = net ? net.peers.size : 0;
+    const mode = (modes?.modeId ?? 'tdm').toUpperCase();
+    const hintText = `${mode} · PING ${ping} · PEERS ${peers} · [X] WORLD PING · [M] LOBBY`;
+    if (this._lastCommsHint !== hintText) {
+      this._lastCommsHint = hintText;
+      this.commsHint.textContent = hintText;
+    }
+    const chatKey = net?.chat?.length ? `${net.chat.length}:${net.chat[net.chat.length - 1].ts}` : '0';
+    if (this._lastChatKey === chatKey) return;
+    this._lastChatKey = chatKey;
+    this.commsLines.innerHTML = '';
+    for (const c of (net?.chat ?? []).slice(-3)) {
+      const line = el('div', 'ow-comms-line', this.commsLines);
+      line.innerHTML = `<b>${c.name}:</b> `;
+      line.appendChild(document.createTextNode(c.text));
+    }
   }
 
   _buildCompassObjectives(pos) {
@@ -579,6 +668,11 @@ export class UiSystem {
       last.color = o.color;
     }
     return out;
+  }
+
+  prewarmMaterials() {
+    if (!this.minimap.bakeDone) this.minimap.tryBake(this.ctx);
+    return { ok: true };
   }
 
   resize(w, h, ctx) {
@@ -605,6 +699,8 @@ export class UiSystem {
     this.minimap.dispose();
     this.markers.dispose();
     this.prompt.dispose();
+    this.lobby.dispose();
+    this.death.dispose();
     this.banner.dispose();
     this.menu.dispose();
     this.root.remove();

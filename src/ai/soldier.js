@@ -366,6 +366,17 @@ export function buildSoldier(name, { rng, materials }) {
         name: `cargo${suffix}`,
       }
     );
+    if (suffix === 'R') {
+      B.add(P.thighHolster(nz, hip, -1), {
+        material: 'polymer',
+        bones: ['UpLegR', 'Hips'],
+        bias: [1, 0.3],
+        colour: [0.85, 0.85, 0.85],
+        grime: 0.5,
+        wear: 0.25,
+        name: 'thighHolster',
+      });
+    }
     if (V.kneePads) {
       B.add(P.kneePad(nz, kn, side), {
         material: 'gear',
@@ -381,7 +392,7 @@ export function buildSoldier(name, { rng, materials }) {
     }
     // boots
     B.add(P.boot(nz, an, side), {
-      material: 'boot',
+      material: 'gear',
       bones: [`Leg${suffix}`, `Foot${suffix}`, `Toe${suffix}`],
       bias: [0.55, 1, 0.6],
       colour: GEAR.boot,
@@ -392,7 +403,7 @@ export function buildSoldier(name, { rng, materials }) {
       name: `boot${suffix}`,
     });
     B.add(P.bootSole(an), {
-      material: 'rubber',
+      material: 'polymer',
       bones: [`Foot${suffix}`, `Toe${suffix}`],
       bias: [1, 0.8],
       grime: 0.9,
@@ -400,7 +411,7 @@ export function buildSoldier(name, { rng, materials }) {
       name: `sole${suffix}`,
     });
     B.add(P.bootLaces(an), {
-      material: 'boot',
+      material: 'gear',
       bone: `Foot${suffix}`,
       colour: GEAR.lace,
       grime: 0.9,
@@ -431,6 +442,19 @@ export function buildSoldier(name, { rng, materials }) {
     wear: 0.26,
     name: 'webbing',
   });
+  if (V.fullCarrier) {
+    B.add(P.assaultPack(nz), {
+      material: 'gear',
+      bones: ['Spine1', 'Spine2', 'Spine'],
+      bias: [1, 1, 0.6],
+      colour: GEAR.pouchAlt,
+      grime: 0.95,
+      dirt: 0.3,
+      dust: 0.4,
+      wear: 0.28,
+      name: 'assaultPack',
+    });
+  }
 
   // magazine pouches across the front, deliberately not evenly loaded
   const nPouch = V.fullCarrier ? 3 : 2;
@@ -610,6 +634,30 @@ export function buildSoldier(name, { rng, materials }) {
       wear: 0.18,
       name: 'chinStrap',
     });
+    B.add(P.tacticalHeadset(head), {
+      material: 'polymer',
+      bone: 'Head',
+      colour: [0.76, 0.78, 0.76],
+      grime: 0.5,
+      wear: 0.3,
+      name: 'headset',
+    });
+    const nvg = P.nvgMount(head);
+    B.add(nvg.housing, {
+      material: 'polymer',
+      bone: 'Head',
+      colour: [0.68, 0.70, 0.72],
+      grime: 0.45,
+      wear: 0.35,
+      name: 'nvgHousing',
+    });
+    B.add(nvg.lens, {
+      material: 'steel',
+      bone: 'Head',
+      colour: V.maskHard ? [0.95, 0.35, 0.22] : [0.25, 0.85, 0.75],
+      grime: 0.1,
+      name: 'nvgLens',
+    });
     if (V.goggles) {
       const g = P.goggles(head, V.gogglesDown);
       B.add(g.frame, { material: 'polymer', bone: 'Head', grime: 0.4, wear: 0.35, name: 'goggleFrame' });
@@ -622,9 +670,9 @@ export function buildSoldier(name, { rng, materials }) {
         name: 'goggleStrap',
       });
       B.add(P.goggleLens(head, V.gogglesDown), {
-        material: 'glass',
+        material: 'steel',
         bone: 'Head',
-        colour: [1, 1, 1],
+        colour: V.maskHard ? [0.92, 0.32, 0.22] : [0.95, 0.68, 0.28],
         grime: 0.15,
         name: 'goggleLens',
       });
@@ -649,7 +697,7 @@ export function buildSoldier(name, { rng, materials }) {
     const s = P.sunglasses(head);
     B.add(s.frame, { material: 'polymer', bone: 'Head', grime: 0.4, wear: 0.3, name: 'shadeFrame' });
     B.add(s.lens, {
-      material: 'glass',
+      material: 'steel',
       bone: 'Head',
       colour: [1, 1, 1],
       grime: 0.2,
@@ -665,7 +713,7 @@ export function buildSoldier(name, { rng, materials }) {
   const gripAxisL = bore.clone();
 
   B.add(P.glove(nz, wrR, [gripAxisR.x, gripAxisR.y, gripAxisR.z], [palmR.x, palmR.y, palmR.z], -1), {
-    material: 'boot',
+    material: 'gear',
     bones: ['HandR', 'ForearmR'],
     bias: [1, 0.35],
     colour: GEAR.glove,
@@ -683,7 +731,7 @@ export function buildSoldier(name, { rng, materials }) {
     name: 'knuckleR',
   });
   B.add(P.glove(nz, wrL, [gripAxisL.x, gripAxisL.y, gripAxisL.z], [palmL.x, palmL.y, palmL.z], 1), {
-    material: 'boot',
+    material: 'gear',
     bones: ['HandL', 'ForearmL'],
     bias: [1, 0.35],
     colour: GEAR.glove,
@@ -704,9 +752,9 @@ export function buildSoldier(name, { rng, materials }) {
   const W = buildWeapon(nz, V.weapon, rng);
   B.add(W.steel, { material: 'steel', bone: 'HandR', grime: 0.55, wear: 0.25, name: 'wpnSteel' });
   B.add(W.polymer, { material: 'polymer', bone: 'HandR', grime: 0.5, wear: 0.3, name: 'wpnPoly' });
-  B.add(W.rubber, { material: 'rubber', bone: 'HandR', grime: 0.6, name: 'wpnRubber' });
+  B.add(W.rubber, { material: 'polymer', bone: 'HandR', grime: 0.6, name: 'wpnRubber' });
   if (W.glass.p.length) {
-    B.add(W.glass, { material: 'glass', bone: 'HandR', grime: 0.1, name: 'wpnGlass' });
+    B.add(W.glass, { material: 'steel', bone: 'HandR', grime: 0.1, name: 'wpnGlass' });
   }
 
   // sling: body-bound so it stays on the chest as the arms move
@@ -756,7 +804,7 @@ export function buildSoldier(name, { rng, materials }) {
  * the pixel gate. `buildSoldier` asserts the order below still matches.
  */
 export const MATERIAL_SLOTS = Object.freeze([
-  'cloth', 'gear', 'boot', 'rubber', 'plate', 'polymer', 'skin', 'glass', 'steel',
+  'cloth', 'gear', 'polymer', 'plate', 'skin', 'steel',
 ]);
 
 /**
@@ -814,22 +862,19 @@ export function resolveMaterials(name, slots, materials) {
         });
       case 'boot':
         return materials.get('nylon', {
-          key: `${name}_boot`,
+          key: name,
           tint: V.gearTint,
-          rough: ROUGH.boot,
           normalScale: 1.1,
-          detail: detail('nylon', 'boot', 0.5, 0.10),
+          detail: detail('nylon', 'gear', 0.5, 0.14),
         });
       case 'skin':
         return materials.get('skin', { key: name, tint: V.skinTint, normalScale: 0.8, ao: 0.6 });
       case 'polymer':
+      case 'rubber':
         return materials.get('polymer', { key: name, normalScale: 1.0 });
       case 'steel':
-        return materials.get('steel', { key: name, normalScale: 1.0 });
-      case 'rubber':
-        return materials.get('rubber', { key: name, normalScale: 1.2 });
       case 'glass':
-        return materials.glass();
+        return materials.get('steel', { key: name, normalScale: 1.0 });
       default:
         return materials.get('polymer', { key: name });
     }

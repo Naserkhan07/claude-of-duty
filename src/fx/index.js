@@ -110,7 +110,8 @@ export class FxSystem {
     });
     this._hazeOff = this.render?.registerPass?.(this.hazeSys.pass) ?? null;
 
-    this.lights = new LightPool(ctx.scene, 4);
+    const fxLights = (q.maxPointLights ?? 10) <= 6 ? 2 : 4;
+    this.lights = new LightPool(ctx.scene, fxLights);
     if (this.render?.addLight) this.lights.register(this.render);
     /** Mirrored pool inside viewScene; built with the view layers on first use. */
     this.viewLights = null;
@@ -298,36 +299,88 @@ export class FxSystem {
     const prevRt = renderer.getRenderTarget();
     const prevFace = renderer.getActiveCubeFace?.() ?? 0;
     const prevMip = renderer.getActiveMipmapLevel?.() ?? 0;
-    const rt = new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, stencilBuffer: false });
+    const hdr = this.render?.hdrRt;
+    const viewHdr = this.render?.viewRt ?? hdr;
+    const rt = hdr ?? new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, stencilBuffer: false });
     const scratch = (this._warmScene ??= new THREE.Scene());
-    const compile = (meshes, camera, targetScene) => {
+
+    // Temporarily ensure non-zero counts / drawRange and patch materials so
+    // Three.js compiles the exact instanced/decal programs before the first shot.
+    const prevShellCount = this.shells.mesh.count;
+    const prevLitCount = this.lit.geometry.instanceCount;
+    const prevAddCount = this.add.geometry.instanceCount;
+    const prevMoteCount = this.motes.geometry.instanceCount;
+    const prevViewAddCount = this.viewAdd.geometry.instanceCount;
+    const prevViewLitCount = this.viewLit.geometry.instanceCount;
+    const prevDecalStart = this.decals.geometry.drawRange.start;
+    const prevDecalCount = this.decals.geometry.drawRange.count;
+
+    if (prevShellCount === 0) this.shells.mesh.count = 1;
+    if (prevLitCount === 0) this.lit.geometry.instanceCount = 1;
+    if (prevAddCount === 0) this.add.geometry.instanceCount = 1;
+    if (prevMoteCount === 0) this.motes.geometry.instanceCount = 1;
+    if (prevViewAddCount === 0) this.viewAdd.geometry.instanceCount = 1;
+    if (prevViewLitCount === 0) this.viewLit.geometry.instanceCount = 1;
+    if (prevDecalCount === 0) this.decals.geometry.setDrawRange(0, 3);
+
+    this.render?.patcher?.patch?.(this.decals.material);
+    this.render?.patcher?.patch?.(this.shells.material);
+
+    const warmRt = new THREE.WebGLRenderTarget(16, 16, {
+      type: hdr?.texture?.type ?? THREE.HalfFloatType,
+      colorSpace: hdr?.texture?.colorSpace ?? THREE.LinearSRGBColorSpace,
+      depthBuffer: true,
+      stencilBuffer: false,
+    });
+    const compile = (meshes, camera, targetScene, targetRt) => {
       scratch.children.length = 0;
-      for (const m of meshes) if (m) scratch.children.push(m);
+      const savedCull = [];
+      for (const m of meshes) {
+        if (!m) continue;
+        savedCull.push([m, m.frustumCulled]);
+        m.frustumCulled = false;
+        scratch.children.push(m);
+      }
       if (!scratch.children.length) return;
+      renderer.setRenderTarget(targetRt);
       try {
         renderer.compile(scratch, camera, targetScene);
+        renderer.setRenderTarget(warmRt);
+        renderer.clear(true, true, false);
+        renderer.render(scratch, camera);
       } catch (err) {
         console.warn('[fx] prewarm compile failed', err);
+      } finally {
+        for (const [m, c] of savedCull) m.frustumCulled = c;
       }
       scratch.children.length = 0;
     };
 
     try {
-      renderer.setRenderTarget(rt);
       compile(
         [this.lit.mesh, this.add.mesh, this.motes.mesh, this.decals.mesh, this.shells.mesh],
         ctx.camera,
-        ctx.scene
+        ctx.scene,
+        rt
       );
       if (this._viewAttached) {
-        compile([this.viewAdd.mesh, this.viewLit.mesh], ctx.viewCamera, ctx.viewScene);
+        compile([this.viewAdd.mesh, this.viewLit.mesh], ctx.viewCamera, ctx.viewScene, viewHdr ?? rt);
       }
       // The refraction sprites and the warp pass live in the haze system's own
       // private scenes, which no scene-graph walk from outside can reach.
+      renderer.setRenderTarget(rt);
       this.hazeSys.prewarm(renderer);
     } finally {
+      warmRt.dispose();
+      this.shells.mesh.count = prevShellCount;
+      this.lit.geometry.instanceCount = prevLitCount;
+      this.add.geometry.instanceCount = prevAddCount;
+      this.motes.geometry.instanceCount = prevMoteCount;
+      this.viewAdd.geometry.instanceCount = prevViewAddCount;
+      this.viewLit.geometry.instanceCount = prevViewLitCount;
+      this.decals.geometry.setDrawRange(prevDecalStart, prevDecalCount);
       renderer.setRenderTarget(prevRt, prevFace, prevMip);
-      rt.dispose();
+      if (!hdr) rt.dispose();
     }
 
     this._warmed = true;

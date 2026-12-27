@@ -44,9 +44,18 @@ void main(){
   vec3 alb = vec3(0.5);
   float h = 0.5, rough = 0.5, metal = 0.0, ao = 1.0;
   owSurface(vUv, alb, h, rough, metal, ao);
-  if (uOutput == 0)      gl_FragColor = vec4(h, h, h, 1.0);
+  if (uOutput == 0)      gl_FragColor = vec4(h, ao, rough, metal);
   else if (uOutput == 1) gl_FragColor = vec4(alb, h);
   else                   gl_FragColor = vec4(ao, rough, metal, 1.0);
+}
+`;
+
+const ORM_COPY = /* glsl */ `
+precision highp float;
+varying vec2 vUv;
+uniform sampler2D uHeight;
+void main(){
+  gl_FragColor = vec4(texture2D(uHeight, vUv).gba, 1.0);
 }
 `;
 
@@ -167,6 +176,13 @@ export class TextureForge {
       depthTest: false,
       depthWrite: false,
     });
+    this._ormCopyMat = new THREE.ShaderMaterial({
+      vertexShader: VERT,
+      fragmentShader: ORM_COPY,
+      uniforms: { uHeight: { value: null } },
+      depthTest: false,
+      depthWrite: false,
+    });
 
     /** scratch height targets keyed by size */
     this._heightRTs = new Map();
@@ -217,7 +233,7 @@ export class TextureForge {
   }
 
   _material(key, glsl) {
-    let mat = this._programs.get(key);
+    let mat = this._programs.get(glsl);
     if (!mat) {
       mat = new THREE.ShaderMaterial({
         vertexShader: VERT,
@@ -232,9 +248,39 @@ export class TextureForge {
         depthTest: false,
         depthWrite: false,
       });
-      this._programs.set(key, mat);
+      this._programs.set(glsl, mat);
     }
     return mat;
+  }
+
+  /**
+   * Parallel-precompile all unique surface GLSL shaders in the library via
+   * KHR_parallel_shader_compile so subsequent TextureForge.build() calls run at
+   * GPU draw speed (~0.5ms) instead of stalling serially per shader.
+   */
+  async compileAll(entries) {
+    const sc = new THREE.Scene();
+    const seen = new Set();
+    const meshes = [];
+    for (const entry of entries) {
+      const glsl = entry?.glsl;
+      if (!glsl || seen.has(glsl)) continue;
+      seen.add(glsl);
+      const mesh = new THREE.Mesh(this._quad, this._material(glsl, glsl));
+      meshes.push(mesh);
+      sc.add(mesh);
+    }
+    if (meshes.length === 0) return;
+    const prevTarget = this.renderer.getRenderTarget();
+    try {
+      this.renderer.setRenderTarget(this._heightRT(16));
+      await this.renderer.compileAsync(sc, this._camera);
+    } catch {
+      /* fallback: individual builds compile lazily */
+    } finally {
+      this.renderer.setRenderTarget(prevTarget);
+      for (const m of meshes) sc.remove(m);
+    }
   }
 
   /**
@@ -277,6 +323,7 @@ export class TextureForge {
     const ormRT = wantOrm ? this._target(size) : null;
     const normalRT = wantNormal ? this._target(size) : null;
 
+    const t0 = performance.now();
     // The height pass exists only to feed the Sobel, so it is skipped with it.
     let heightRT = null;
     if (wantNormal) {
@@ -285,15 +332,25 @@ export class TextureForge {
       r.setRenderTarget(heightRT);
       r.render(this._scene, this._camera);
     }
+    const tH = performance.now() - t0;
 
+    const t1 = performance.now();
     mat.uniforms.uOutput.value = 1;
     r.setRenderTarget(albedoRT);
     r.render(this._scene, this._camera);
+    const tA = performance.now() - t1;
 
     if (ormRT) {
-      mat.uniforms.uOutput.value = 2;
-      r.setRenderTarget(ormRT);
-      r.render(this._scene, this._camera);
+      if (heightRT) {
+        this._mesh.material = this._ormCopyMat;
+        this._ormCopyMat.uniforms.uHeight.value = heightRT.texture;
+        r.setRenderTarget(ormRT);
+        r.render(this._scene, this._camera);
+      } else {
+        mat.uniforms.uOutput.value = 2;
+        r.setRenderTarget(ormRT);
+        r.render(this._scene, this._camera);
+      }
     }
 
     // Height -> normal. Slope is (relief metres / worldSize metres) so the
@@ -309,6 +366,14 @@ export class TextureForge {
 
     r.setRenderTarget(prevTarget);
     r.autoClear = prevAutoClear;
+
+    (this.timings ??= []).push({
+      key: def.key,
+      size,
+      total: +(performance.now() - t0).toFixed(1),
+      h: +tH.toFixed(1),
+      a: +tA.toFixed(1),
+    });
 
     return {
       albedo: albedoRT.texture,
@@ -338,6 +403,7 @@ export class TextureForge {
     }
     this._heightRTs.clear();
     this._sobelMat.uniforms.uHeight.value = null;
+    this._ormCopyMat.uniforms.uHeight.value = null;
     return freed;
   }
 
@@ -388,6 +454,7 @@ export class TextureForge {
     this._owned.length = 0;
     this._programs.clear();
     this._sobelMat.dispose();
+    this._ormCopyMat.dispose();
     this._geo.dispose();
   }
 }

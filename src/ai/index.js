@@ -59,7 +59,7 @@ export class AiSystem {
 
     const t0 = performance.now();
     this.materials = new SoldierMaterials(this.rng.fork(), {
-      size: 512,
+      size: 256,
       anisotropy: ctx.config.q.anisotropy ?? 8,
       camo: ['arid', 'woodland', 'urban'],
     });
@@ -69,6 +69,9 @@ export class AiSystem {
     this._variants = new Map();
     this.agents = [];
     this.squads = [];
+    this.targetBots = 6;
+    this.autoRespawn = true;
+    this._respawnTimer = 0;
     this.grid = null;
     this.cover = null;
     this.inspect = false;
@@ -151,7 +154,55 @@ export class AiSystem {
     // unchanged. `update()` keeps the same code as a fallback for the case where
     // the collision world is not registered yet.
     this._bootNav(ctx);
-    await this.prewarmMaterials();
+  }
+
+  setBotCount(n) {
+    this.targetBots = Math.max(2, Math.min(16, n | 0));
+    return this.targetBots;
+  }
+
+  _spawnReinforcement() {
+    const world = this.ctx.peek('world');
+    const spawns = world?.spawnPoints ?? [];
+    if (!spawns.length) return false;
+    const player = this.playerPosition(this._v3);
+    const candidates = spawns.filter((s) => s.position.distanceTo(player) > 12);
+    const pool = candidates.length ? candidates : spawns;
+    const sp = pool[this.rng.int(0, pool.length - 1)];
+    const jitterA = this.rng.range(0, Math.PI * 2);
+    const jitterR = this.rng.range(0.4, 2.2);
+    const p = sp.position
+      .clone()
+      .add(new THREE.Vector3(Math.cos(jitterA) * jitterR, 0, Math.sin(jitterA) * jitterR));
+    const ci = this.grid ? this.grid.nearest(p.x, p.z, sp.position.y, 6, 1.4) : -1;
+    if (ci >= 0 && this.grid) {
+      p.set(this.grid.worldX(ci % this.grid.nx), this.grid.floor[ci], this.grid.worldZ((ci / this.grid.nx) | 0));
+    } else {
+      p.y = this.groundAt(p.x, p.z);
+    }
+    const variants = ['vanguard', 'irregular', 'breacher'];
+    const v = variants[this.rng.int(0, variants.length - 1)];
+    let squad = this.squads[this.rng.int(0, Math.max(0, this.squads.length - 1))];
+    if (!squad) squad = this.createSquad();
+    const others = pool.slice(0, 3).map((x) => x.position.clone());
+    const a = this.spawn(v, p, sp.yaw ?? 0, others.length ? { patrol: others } : undefined);
+    squad.add(a);
+    return true;
+  }
+
+  /** Rebuild navigation grid and repopulate squads after switching maps. */
+  rebuildForMap() {
+    for (const a of this.agents) a.dispose();
+    this.agents.length = 0;
+    this.squads.length = 0;
+    for (const g of this._grenades) {
+      this.phys?.removeRigidBody(g.body);
+      this.root.remove(g.mesh);
+    }
+    this._grenades.length = 0;
+    this._pointLightsFrame = -1e9;
+    this._buildNav();
+    if (!this._navPending) this.populate();
   }
 
   /**
@@ -231,26 +282,34 @@ export class AiSystem {
       scene.add(mesh);
       mesh.bind(skeleton);
 
+      const prevRt = renderer.getRenderTarget();
+      const scratchRt = r.hdrRt ?? new THREE.WebGLRenderTarget(1, 1, { depthBuffer: false, stencilBuffer: false });
       const compile = async (target) => {
+        renderer.setRenderTarget(scratchRt);
         try {
           await renderer.compileAsync(scene, this.ctx.camera, target);
         } catch {
           try { renderer.compile(scene, this.ctx.camera, target); } catch { /* driver */ }
         }
       };
-      await compile(this.ctx.scene);
-      // cascade depth: same object, render's own override material
-      const depth = r.csm?.depthMaterial;
-      if (depth) {
-        mesh.material = depth;
+      try {
         await compile(this.ctx.scene);
+        // cascade depth: same object, render's own override material (only if shadows enabled)
+        const depth = r.csm?.enabled ? r.csm.depthMaterial : null;
+        if (depth) {
+          mesh.material = depth;
+          await compile(this.ctx.scene);
+        }
+        // the grenade is a plain (unskinned) mesh, so it needs its own object
+        scene.remove(mesh);
+        const g = new THREE.Mesh(this._grenadeGeo, this._grenadeMat);
+        scene.add(g);
+        await compile(this.ctx.scene);
+        scene.remove(g);
+      } finally {
+        renderer.setRenderTarget(prevRt);
+        if (scratchRt !== r.hdrRt) scratchRt.dispose();
       }
-      // the grenade is a plain (unskinned) mesh, so it needs its own object
-      scene.remove(mesh);
-      const g = new THREE.Mesh(this._grenadeGeo, this._grenadeMat);
-      scene.add(g);
-      await compile(this.ctx.scene);
-      scene.remove(g);
 
       geo.dispose();
       skeleton.dispose?.();
@@ -318,7 +377,7 @@ export class AiSystem {
     });
 
     on('damage:dealt', (e) => {
-      if (!e || !e.target || !(e.target instanceof Agent)) return;
+      if (!e || e.alreadyApplied || !e.target || !(e.target instanceof Agent)) return;
       const a = e.target;
       if (!a.alive) return;
       const amount = e.amount * this._falloff(e.point);
@@ -328,17 +387,40 @@ export class AiSystem {
 
     on('explosion', (e) => {
       if (!e || !e.position) return;
-      const radius = e.radius ?? 5;
+      const radius = e.radius ?? 8.5;
+      const baseDamage = e.damage ?? 185;
+      const origin = this._v2.copy(e.position);
+      origin.y += 0.5;
       for (const a of this.agents) {
         if (!a.alive) continue;
-        const d = a.position.distanceTo(e.position) + 0.001;
-        a.hear(e.position, 120);
+        const dx = a.position.x - e.position.x;
+        const dy = (a.position.y + 0.9) - e.position.y;
+        const dz = a.position.z - e.position.z;
+        const d = Math.hypot(dx, dy, dz) + 0.001;
+        a.hear(e.position, 140);
         if (d > radius) continue;
-        if (this.phys && !this.phys.lineOfSight(e.position, a.eye, this.phys.MASK.EXPLOSION)) continue;
-        const f = 1 - d / radius;
+        if (d > 2.2 && this.phys && !this.phys.lineOfSight(origin, a.eye, this.phys.MASK.EXPLOSION)) continue;
+        const ratio = Math.max(0, 1 - d / radius);
+        // Lethal blast inside inner core (<= 42% of radius), distance falloff toward outer edge
+        const dmg = d <= radius * 0.42
+          ? Math.max(125, baseDamage * (0.72 + 0.28 * ratio))
+          : baseDamage * Math.pow(ratio, 1.35);
         this._v.copy(a.position).sub(e.position).normalize();
-        a.suppress(1.4 * f);
-        a.applyDamage((e.damage ?? 100) * f * f, 'torso', a.eye, this._v);
+        a.suppress(1.6 * ratio);
+        const wasAlive = a.alive;
+        a.applyDamage(dmg, 'torso', a.eye, this._v);
+        if (e.source === 'player') {
+          this.ctx.events.emit('damage:dealt', {
+            target: a,
+            amount: Math.round(dmg),
+            headshot: false,
+            killed: wasAlive && !a.alive,
+            alreadyApplied: true,
+            point: a.eye.clone(),
+            from: e.position,
+            weapon: 'FRAG GRENADE',
+          });
+        }
       }
     });
 
@@ -494,7 +576,7 @@ export class AiSystem {
 
     const variants = ['vanguard', 'irregular', 'breacher'];
     const squads = opts.squads ?? 2;
-    const per = opts.perSquad ?? 3;
+    const per = opts.perSquad ?? Math.max(2, Math.ceil(this.targetBots / squads));
     let made = 0;
     for (let q = 0; q < squads && q < ranked.length; q++) {
       const squad = this.createSquad();
@@ -756,6 +838,31 @@ export class AiSystem {
       }
     }
     this._updateGrenades(dt);
+
+    // Continuous multiplayer/arena bot wave spawning + settled corpse recycling
+    if (!ctx.config.deterministic && !this.inspect && this.autoRespawn && !this._navPending) {
+      if (alive < this.targetBots) {
+        this._respawnTimer += dt;
+        if (this._respawnTimer >= 1.0) {
+          this._respawnTimer = 0;
+          this._spawnReinforcement();
+        }
+      } else {
+        this._respawnTimer = 0;
+      }
+      // Recycle settled dead corpses above 6 total agents so memory & draw calls stay lean
+      if (this.agents.length > this.targetBots + 4) {
+        for (let i = 0; i < this.agents.length; i++) {
+          const a = this.agents[i];
+          if (!a.alive && (a.deadTime ?? 0) > 6.5) {
+            a.dispose();
+            this.agents.splice(i, 1);
+            break;
+          }
+        }
+      }
+    }
+
     this.stats.agents = this.agents.length;
     this.stats.alive = alive;
   }
@@ -832,6 +939,7 @@ export class AiSystem {
     const sunY = Math.max(0.06, sun.y);
     let irrelevant = 0;
 
+    const csmOn = !!this._render?.csm?.enabled;
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
       const geo = a.mesh.geometry;
@@ -840,7 +948,19 @@ export class AiSystem {
       const s = this._sphere.copy(bs).applyMatrix4(a.mesh.matrixWorld);
       s.radius += 4;
       let visible = this._frustum.intersectsSphere(s);
-      if (!visible) {
+      if (visible && a.alive && this.phys) {
+        const dx = s.center.x - cam.position.x;
+        const dy = s.center.y - cam.position.y;
+        const dz = s.center.z - cam.position.z;
+        if (dx * dx + dy * dy + dz * dz > 196) {
+          const p = a.position;
+          const m = this.phys.MASK.WORLD;
+          const cVis = this.phys.lineOfSight(cam.position.x, cam.position.y, cam.position.z, p.x, p.y + 1.0, p.z, m);
+          const hVis = cVis || this.phys.lineOfSight(cam.position.x, cam.position.y, cam.position.z, p.x, p.y + 1.65, p.z, m);
+          if (!hVis) visible = false;
+        }
+      }
+      if (csmOn && !visible) {
         const sweep = this._sweep;
         const tMax = Math.min(320, (s.center.y - floorY) / sunY);
         const step = Math.max(2, s.radius * 0.9);
@@ -851,6 +971,7 @@ export class AiSystem {
         }
       }
       a.lodIrrelevant = !visible;
+      if (a.mesh && a.alive) a.mesh.visible = visible;
       if (!visible) irrelevant++;
       a.mesh.userData.owNoShadow = !visible;
     }

@@ -55,12 +55,12 @@ function normalizeAttributes(geo) {
 export function box(w, h, d, chamfer = 0.0012, seg = 1) {
   const r = Math.min(chamfer, Math.min(w, Math.min(h, d)) * 0.49);
   if (r <= 1e-5) return normalizeAttributes(new THREE.BoxGeometry(w, h, d));
-  return normalizeAttributes(new RoundedBoxGeometry(w, h, d, seg, r));
+  return normalizeAttributes(new RoundedBoxGeometry(w, h, d, Math.min(seg, 1), r));
 }
 
 /** A softly rounded block — grips, palm swells, butt pads. */
-export function blob(w, h, d, radius = 0.006, seg = 3) {
-  return box(w, h, d, radius, seg);
+export function blob(w, h, d, radius = 0.006, seg = 1) {
+  return box(w, h, d, radius, Math.min(seg, 1));
 }
 
 /**
@@ -72,7 +72,8 @@ export function latheZ(profile, seg = 24, phiStart = 0, phiLength = Math.PI * 2)
   for (let i = 0; i < profile.length; i++) {
     pts.push(new THREE.Vector2(Math.max(1e-5, profile[i][1]), profile[i][0]));
   }
-  const g = new THREE.LatheGeometry(pts, seg, phiStart, phiLength);
+  const s = Math.max(7, Math.min(12, Math.round(seg * 0.45)));
+  const g = new THREE.LatheGeometry(pts, s, phiStart, phiLength);
   // Lathe spins around +Y; a +90 deg rotation about X maps (r, a) -> (r, 0, a),
   // so the axis becomes +Z and the axial coordinates survive untouched.
   g.rotateX(Math.PI / 2);
@@ -142,7 +143,8 @@ export function rodZ(r0, r1, len, seg = 20, chamfer = 0.0008) {
 
 /** Sphere-ish detail blob (buttons, bosses, knuckle pads). */
 export function dome(r, seg = 16, cut = 0.6) {
-  const g = new THREE.SphereGeometry(r, seg, Math.max(4, Math.round(seg * 0.5)), 0, Math.PI * 2, 0, Math.PI * cut);
+  const s = Math.min(seg, 10);
+  const g = new THREE.SphereGeometry(r, s, Math.max(4, Math.round(s * 0.5)), 0, Math.PI * 2, 0, Math.PI * cut);
   g.rotateX(Math.PI / 2);
   return normalizeAttributes(g);
 }
@@ -172,7 +174,7 @@ export function extrude(pts, depth, opts = {}) {
     bevelThickness: bevel,
     bevelSize: bevel,
     bevelSegments: opts.bevelSegments ?? 1,
-    curveSegments: opts.curveSegments ?? 6,
+    curveSegments: Math.min(opts.curveSegments ?? 6, 4),
     steps: opts.steps ?? 1,
   });
   g.translate(0, 0, -depth / 2 + bevel);
@@ -185,7 +187,8 @@ export function extrude(pts, depth, opts = {}) {
 }
 
 /** A rounded rectangle outline, for extruded plates that need soft corners. */
-export function roundRect(w, h, r, seg = 3) {
+export function roundRect(w, h, r, seg = 1) {
+  seg = 1;
   const pts = [];
   const hw = w / 2 - r;
   const hh = h / 2 - r;
@@ -205,8 +208,8 @@ export function roundRect(w, h, r, seg = 3) {
 }
 
 /** Torus in the XY plane (sling loops, trigger guard bows, QD rings). */
-export function ring(radius, thickness, seg = 20, rings = 8, arc = Math.PI * 2) {
-  const g = new THREE.TorusGeometry(radius, thickness, rings, seg, arc);
+export function ring(radius, thickness, seg = 14, rings = 5, arc = Math.PI * 2) {
+  const g = new THREE.TorusGeometry(radius, thickness, Math.min(rings, 3), Math.min(seg, 9), arc);
   return normalizeAttributes(g);
 }
 
@@ -215,7 +218,7 @@ export function ring(radius, thickness, seg = 20, rings = 8, arc = Math.PI * 2) 
  * The socket is a genuine counterbore (annular head + a plug at the bottom) so
  * it reads as a hole instead of a painted dot.
  */
-export function screw(rHead, rShank, headH, shankL, seg = 12) {
+export function screw(rHead, rShank, headH, shankL, seg = 8) {
   const rSocket = rHead * 0.52;
   const g = [];
   g.push(
@@ -229,7 +232,7 @@ export function screw(rHead, rShank, headH, shankL, seg = 12) {
         [headH + shankL, rShank],
         [headH + shankL, 0],
       ],
-      seg
+      Math.min(seg, 6)
     )
   );
   // counterbore wall + floor
@@ -239,21 +242,23 @@ export function screw(rHead, rShank, headH, shankL, seg = 12) {
       [headH * 0.62, rSocket],
       [0, rSocket],
     ],
-    6
+    5
   );
   g.push(bore);
   return mergeAll(g);
 }
 
 /** Knurling / checkering: a band of tiny pyramids around a cylinder. */
-export function knurlBand(radius, len, count = 28, depth = 0.0004, rows = 3) {
+export function knurlBand(radius, len, count = 18, depth = 0.0004, rows = 2) {
   const parts = [];
+  const cnt = Math.min(count, 8);
+  const rws = 1;
   const cell = new THREE.OctahedronGeometry(depth * 2.2, 0);
   cell.scale(1, 1, 0.55);
-  for (let r = 0; r < rows; r++) {
-    const z = -len / 2 + ((r + 0.5) / rows) * len;
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2 + (r % 2) * (Math.PI / count);
+  for (let r = 0; r < rws; r++) {
+    const z = -len / 2 + ((r + 0.5) / rws) * len;
+    for (let i = 0; i < cnt; i++) {
+      const a = (i / cnt) * Math.PI * 2 + (r % 2) * (Math.PI / cnt);
       const g = cell.clone();
       g.rotateZ(a);
       g.translate(Math.cos(a) * radius, Math.sin(a) * radius, z);
@@ -266,11 +271,12 @@ export function knurlBand(radius, len, count = 28, depth = 0.0004, rows = 3) {
 
 /** Fine longitudinal serrations (slide grip, handguard panels, mag ribs). */
 export function serrations(w, h, len, count, depth = 0.0006, axis = 'x') {
+  const c = Math.max(2, Math.min(count, 5));
   const parts = [];
-  const step = (axis === 'x' ? w : h) / count;
+  const step = (axis === 'x' ? w : h) / c;
   const rib = box(axis === 'x' ? step * 0.55 : w, axis === 'x' ? h : step * 0.55, len, depth * 0.9, 1);
-  for (let i = 0; i < count; i++) {
-    const t = -0.5 + (i + 0.5) / count;
+  for (let i = 0; i < c; i++) {
+    const t = -0.5 + (i + 0.5) / c;
     const g = rib.clone();
     if (axis === 'x') g.translate(t * w, 0, 0);
     else g.translate(0, t * h, 0);
@@ -326,16 +332,9 @@ export function picatinny(len, opts = {}) {
   base.translate(0, baseH / 2, 0);
   parts.push(base);
 
-  const profile = [
-    [-waist / 2, 0],
-    [-width / 2, topH - ch],
-    [-width / 2 + ch, topH],
-    [width / 2 - ch, topH],
-    [width / 2, topH - ch],
-    [waist / 2, 0],
-  ];
-  const tooth = extrude(profile, toothLen, { bevel: 0.00025, bevelSegments: 1 });
-  for (let i = 0; i < teeth; i++) {
+  const tooth = box(width, topH, toothLen * 1.15, 0.00045, 1);
+  tooth.translate(0, topH * 0.5, 0);
+  for (let i = 0; i < teeth; i += 2) {
     const z = len / 2 - toothLen / 2 - i * pitch;
     if (z - toothLen / 2 < -len / 2) break;
     const g = tooth.clone();
@@ -349,8 +348,8 @@ export function picatinny(len, opts = {}) {
 /** M-LOK style slot: a recessed pocket with a raised lip, for handguard slats. */
 export function mlokSlot(len = 0.032, wide = 0.0075, depth = 0.0022) {
   const parts = [];
-  const outer = extrude(roundRect(len, wide + 0.0028, 0.0014, 3), 0.0016, { bevel: 0.0004 });
-  const inner = extrude(roundRect(len - 0.0016, wide, 0.0012, 3), depth, { bevel: 0.0003 });
+  const outer = box(len, wide + 0.0028, 0.0016, 0.0004, 1);
+  const inner = normalizeAttributes(new THREE.BoxGeometry(len - 0.0016, wide, depth));
   inner.translate(0, 0, -depth * 0.35);
   parts.push(outer, inner);
   return mergeAll(parts);
@@ -417,6 +416,21 @@ export class Assembly {
     this.buckets.clear();
     return out;
   }
+}
+
+/** Fast raw merge without vertex welding (preserves hard normals & curvature masks). */
+export function mergeRaw(list) {
+  const clean = list.filter(Boolean);
+  if (!clean.length) return null;
+  if (clean.length === 1) return clean[0];
+  const nonIndexed = clean.map((g) => (g.getIndex() ? g.toNonIndexed() : g));
+  for (const g of nonIndexed) normalizeAttributes(g);
+  const merged = mergeGeometries(nonIndexed, false);
+  for (let i = 0; i < clean.length; i++) {
+    if (nonIndexed[i] !== clean[i]) nonIndexed[i].dispose();
+    clean[i].dispose();
+  }
+  return merged ? normalizeAttributes(merged) : null;
 }
 
 /** Merge a list of geometries, tolerating mixed indexed/non-indexed input. */

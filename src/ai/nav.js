@@ -20,6 +20,7 @@
  */
 
 import * as THREE from 'three';
+import { wasmReady, wasmNavBuild, wasmNavSyncFromGrid, wasmNavFindPath } from '../core/wasm.js';
 
 const SQRT2 = Math.SQRT2;
 
@@ -149,6 +150,15 @@ export class NavGrid {
     const t0 = performance.now();
     const phys = this.physics;
     const MASK = phys.MASK.WORLD;
+    if (wasmReady() && phys?.staticWorld?._wasmUploaded) {
+      const walk = wasmNavBuild(this, MASK);
+      if (walk >= 0) {
+        this.walkableCount = walk;
+        this._wasmNavReady = true;
+        this.buildMs = performance.now() - t0;
+        return this;
+      }
+    }
     const r = this.radius;
     let walk = 0;
     for (let iz = 0; iz < this.nz; iz++) {
@@ -181,6 +191,7 @@ export class NavGrid {
       }
     }
     this.walkableCount = walk;
+    this._wasmNavReady = wasmNavSyncFromGrid(this);
     this.buildMs = performance.now() - t0;
     return this;
   }
@@ -242,6 +253,15 @@ export class NavGrid {
     const gx = goal % nx, gz = (goal / nx) | 0;
     const cell = this.cell;
     const maxNodes = opts.maxNodes ?? 6000;
+    const raw = this._raw ?? (this._raw = []);
+
+    if (this._wasmNavReady) {
+      const len = wasmNavFindPath(start, goal, maxNodes, raw);
+      if (len >= 0) {
+        if (len === 0) return 0;
+        return this._stringPull(raw, from, to, out);
+      }
+    }
 
     this.stamp++;
     const stamp = this.stamp;
@@ -291,7 +311,6 @@ export class NavGrid {
     if (!found) return 0;
 
     // walk the parents back, then string-pull
-    const raw = this._raw ?? (this._raw = []);
     raw.length = 0;
     let n = goal;
     while (n >= 0) {

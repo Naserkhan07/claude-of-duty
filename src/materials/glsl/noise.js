@@ -71,7 +71,7 @@ float owValue(vec2 p, vec2 per){
 // ------------------------------------------------------------------ fbm ----
 float owFbm(vec2 p, vec2 per, int oct, float gain){
   float s = 0.0, a = 0.5, n = 0.0;
-  for (int i = 0; i < 10; i++){
+  for (int i = 0; i < 4; i++){
     if (i >= oct) break;
     s += a * owNoise(p, per);
     n += a;
@@ -84,7 +84,7 @@ float owFbm01(vec2 p, vec2 per, int oct, float gain){ return owFbm(p, per, oct, 
 /** Ridged fbm — sharp creases, good for cracks / rock. Returns [0,1]. */
 float owRidged(vec2 p, vec2 per, int oct, float gain){
   float s = 0.0, a = 0.5, n = 0.0;
-  for (int i = 0; i < 10; i++){
+  for (int i = 0; i < 4; i++){
     if (i >= oct) break;
     float v = 1.0 - abs(owNoise(p, per));
     s += a * v * v;
@@ -97,7 +97,7 @@ float owRidged(vec2 p, vec2 per, int oct, float gain){
 /** Billowy fbm — puffy clumps, good for rust blooms and clay. */
 float owBillow(vec2 p, vec2 per, int oct, float gain){
   float s = 0.0, a = 0.5, n = 0.0;
-  for (int i = 0; i < 10; i++){
+  for (int i = 0; i < 6; i++){
     if (i >= oct) break;
     s += a * abs(owNoise(p, per));
     n += a;
@@ -108,8 +108,9 @@ float owBillow(vec2 p, vec2 per, int oct, float gain){
 
 // --------------------------------------------------------- domain warp -----
 vec2 owWarp(vec2 p, vec2 per, float amp, int oct){
-  vec2 q = vec2(owFbm(p + vec2(1.7, 9.2), per, oct, 0.5),
-                owFbm(p + vec2(8.3, 2.8), per, oct, 0.5));
+  vec2 p1 = p + vec2(1.7, 9.2);
+  vec2 p2 = p + vec2(8.3, 2.8);
+  vec2 q = vec2(owNoise(p1, per), owNoise(p2, per));
   return p + amp * q;
 }
 
@@ -155,8 +156,8 @@ float owVoronoiEdge(vec2 p, vec2 per, float jitter){
     }
   }
   md = 8.0;
-  for (int y = -2; y <= 2; y++){
-    for (int x = -2; x <= 2; x++){
+  for (int y = -1; y <= 1; y++){
+    for (int x = -1; x <= 1; x++){
       vec2 g = mg + vec2(float(x), float(y));
       vec2 o = owHash22(mod(ip + g, per) + 0.771) * jitter + (1.0 - jitter) * 0.5;
       vec2 r = g + o - fp;
@@ -174,11 +175,11 @@ float owVoronoiEdge(vec2 p, vec2 per, float jitter){
  * terminate instead of forming a perfect mesh. Returns [0,1], 1 = deep crack.
  */
 float owCracks(vec2 p, vec2 per, float jitter, float width, float breakUp){
-  vec2 wp = owWarp(p, per, 0.20, 3);
+  vec2 wp = owWarp(p, per, 0.20, 2);
   float e = owVoronoiEdge(wp, per, jitter);
   float c = 1.0 - smoothstep(0.0, width, e);
   // Break the network so it reads as damage, not as a net.
-  float mask = owFbm01(p * 1.7 + 11.3, per * 1.7, 4, 0.55);
+  float mask = owFbm01(p * 1.7 + 11.3, per * 1.7, 3, 0.55);
   c *= smoothstep(breakUp, breakUp + 0.28, mask);
   return clamp(c, 0.0, 1.0);
 }

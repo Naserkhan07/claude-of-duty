@@ -156,22 +156,25 @@ function dressWalls(A, rng, r) {
       A.add(
         'metal_dark',
         pipe,
-        LL(IDENT, rx0, runY, rz0, s.yaw, 1, Math.abs(t1 - t0), 1, 0, Math.PI / 2)
+        LL(IDENT, rx0, runY, rz0, s.yaw, 1, Math.abs(t1 - t0), 1, 0, Math.PI / 2),
+        { detail: true }
       );
       // the drop, plus the junction box it feeds
       const dropT = rng.float() < 0.5 ? t0 : t1;
       const boxY = y + rng.range(1.15, 1.55);
       const [dx, dz] = at(s, dropT, 0.045);
-      A.add('metal_dark', pipe, LL(IDENT, dx, (runY + boxY) / 2, dz, 0, 1, runY - boxY, 1));
+      A.add('metal_dark', pipe, LL(IDENT, dx, (runY + boxY) / 2, dz, 0, 1, runY - boxY, 1), { detail: true });
       A.add('metal_dark', BOX_FINE(A), LL(IDENT, ...insert(at(s, dropT, 0.055), boxY), s.yaw, 0.15, 0.19, 0.09), {
         masks: [0.55, 0.5, 0.2],
+        detail: true,
       });
       // and a stub of flex hanging out of it
       if (rng.float() < 0.5) {
         A.add(
           'metal_dark',
           pipe,
-          LL(IDENT, ...insert(at(s, dropT + 0.06, 0.05), boxY - 0.28), 0, 0.4, 0.34, 0.4)
+          LL(IDENT, ...insert(at(s, dropT + 0.06, 0.05), boxY - 0.28), 0, 0.4, 0.34, 0.4),
+          { detail: true }
         );
       }
     }
@@ -186,11 +189,13 @@ function dressWalls(A, rng, r) {
       const [sx, sz] = at(s, st, 0.15);
       A.add('wood_prop_dark', BOX(A), LL(IDENT, sx, sy, sz, s.yaw, sLen, 0.035, 0.28), {
         masks: [0.85, 0.5, 0.15],
+        detail: true,
       });
       for (const bt of [-1, 1]) {
         const [bx, bz] = at(s, st + bt * (sLen / 2 - 0.12), 0.1);
         A.add('metal_dark', BOX_FINE(A), LL(IDENT, bx, sy - 0.09, bz, s.yaw, 0.03, 0.16, 0.18), {
           masks: [0.6, 0.6, 0.3],
+          detail: true,
         });
       }
       for (let i = 0; i < rng.int(2, 5); i++) {
@@ -262,9 +267,10 @@ function dressWalls(A, rng, r) {
     for (let i = 0; i < nWedge; i++) {
       const wt = ((i + rng.range(0.2, 0.8)) / nWedge - 0.5) * s.len;
       const [wx, wz] = at(s, wt, rng.range(0.05, 0.3));
-      const g = patchGeometry(rng, rng.range(0.3, 0.75), { lobes: 9, wobble: 0.55 });
+      const g = patchGeometry(rng, rng.range(0.3, 0.75), { lobes: 4, wobble: 0.55 });
       A.addOnce('dirt', g, LL(IDENT, wx, y + 0.011, wz, rng.float() * 6.28, 1, 1, rng.range(0.35, 0.6)), {
         masks: [0.1, 0.85, 0.55],
+        detail: true,
       });
       if (rng.float() < 0.7) {
         const [cx2, cz2] = at(s, wt + rng.range(-0.3, 0.3), rng.range(0.06, 0.34));
@@ -296,9 +302,11 @@ function dressWalls(A, rng, r) {
       });
       A.addOnce(rng.pick(['fabric_red', 'fabric_teal', 'fabric_cream']), cl, LL(IDENT, hx, hy, hz, s.yaw), {
         masks: [0.35, 0.6, 0.3],
+        detail: true,
       });
       A.add('metal_dark', BOX_FINE(A), LL(IDENT, hx, hy + 0.34, hz, s.yaw, 0.02, 0.02, 0.05), {
         masks: [0.7, 0.5, 0],
+        detail: true,
       });
     }
   }
@@ -329,7 +337,7 @@ function dressCeiling(A, rng, r) {
     const jz = alongX ? (z0 + z1) / 2 + t : (z0 + z1) / 2;
     A.add(
       'wood_prop_dark',
-      BOX(A),
+      BOX_THIN(A),
       LL(
         IDENT,
         jx,
@@ -340,7 +348,7 @@ function dressCeiling(A, rng, r) {
         0.11,
         rng.range(0.055, 0.075)
       ),
-      { masks: [0.35, 0.6, 0.45] }
+      { masks: [0.35, 0.6, 0.45], detail: true }
     );
   }
 }

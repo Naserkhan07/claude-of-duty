@@ -1,6 +1,15 @@
 import { defineConfig } from 'vite';
+import { attachMultiplayerServer } from './server/ws-relay.mjs';
 
 export default defineConfig({
+  plugins: [
+    {
+      name: 'ow-multiplayer-relay',
+      configureServer(server) {
+        attachMultiplayerServer(server.httpServer, '/ow-mp');
+      },
+    },
+  ],
   // Bind IPv4 explicitly: the default `localhost` binds ::1 only on macOS,
   // which the capture harness (127.0.0.1) cannot reach.
   // `hmr: false` when the capture harness owns the server (OW_NO_HMR=1): a file

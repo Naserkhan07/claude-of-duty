@@ -92,17 +92,18 @@ export function groundY(x, z) {
  */
 export function groundSkirt(A, rng, x, y, z, radius, opts = {}) {
   const r = radius * rng.range(1.15, 1.55);
-  const g = patchGeometry(rng, r, { lobes: 11, wobble: 0.5 });
+  const g = patchGeometry(rng, r, { lobes: 6, wobble: 0.5 });
   A.addOnce(
     opts.key ?? 'dirt',
     g,
     LL(IDENT, x, y + 0.011 + rng.range(0, 0.005), z, rng.float() * 6.28, 1, 1, rng.range(0.7, 1.0)),
-    { masks: [0.08, opts.grime ?? 0.85, opts.ao ?? 0.55] }
+    { masks: [0.08, opts.grime ?? 0.85, opts.ao ?? 0.55], detail: true }
   );
   // a second, tighter and darker ring right at the contact line
-  const g2 = patchGeometry(rng, radius * rng.range(0.75, 1.0), { lobes: 9, wobble: 0.35 });
+  const g2 = patchGeometry(rng, radius * rng.range(0.75, 1.0), { lobes: 5, wobble: 0.35 });
   A.addOnce('dirt', g2, LL(IDENT, x, y + 0.018 + rng.range(0, 0.004), z, rng.float() * 6.28, 1, 1, 0.85), {
     masks: [0.05, 1.0, 0.8],
+    detail: true,
   });
   const n = opts.pebbles ?? rng.int(4, 8);
   for (let i = 0; i < n; i++) {
@@ -160,7 +161,7 @@ export function registerDressingProps(A, rng) {
     'wheel_flat',
     'rubber',
     (() => {
-      const g = new THREE.TorusGeometry(0.24, 0.11, 10, 16);
+      const g = new THREE.TorusGeometry(0.24, 0.11, 6, 10);
       g.rotateY(Math.PI / 2);
       const pa = g.getAttribute('position');
       for (let i = 0; i < pa.count; i++) {
@@ -170,7 +171,8 @@ export function registerDressingProps(A, rng) {
       g.computeVertexNormals();
       fillMasks(g, 0.3, 0.6, 0.2);
       return g;
-    })()
+    })(),
+    { maxDist: 38 }
   );
 
   // Broken glass fan under a blown-out window.
@@ -181,14 +183,13 @@ export function registerDressingProps(A, rng) {
       const list = [];
       for (let i = 0; i < 9; i++) {
         const s = 0.03 + rng.float() * 0.06;
-        const g = chamferBox(s, 0.004, s * rng.range(0.5, 1.6), 0.001);
-        g.applyMatrix4(
-          _m.makeRotationY(rng.float() * 6.28).setPosition(
-            rng.range(-0.5, 0.5),
-            0.003,
-            rng.range(-0.4, 0.4)
-          )
-        );
+        const sh = s * rng.range(0.5, 1.6);
+        const ry = rng.float() * 6.28;
+        const px = rng.range(-0.5, 0.5);
+        const pz = rng.range(-0.4, 0.4);
+        if (i >= 5) continue;
+        const g = new THREE.BoxGeometry(s, 0.004, sh);
+        g.applyMatrix4(_m.makeRotationY(ry).setPosition(px, 0.003, pz));
         fillMasks(g, 0.6, 0.2, 0);
         list.push(g);
       }
@@ -196,7 +197,7 @@ export function registerDressingProps(A, rng) {
       for (const p of list) p.dispose();
       return g;
     })(),
-    { maxDist: 40, castShadow: false }
+    { maxDist: 28, castShadow: false }
   );
 
   // Cinder blocks — the universal Middle-Eastern building unit.
@@ -204,7 +205,7 @@ export function registerDressingProps(A, rng) {
     'cinder',
     'concrete_prop',
     (() => {
-      const g = chamferBox(0.44, 0.21, 0.21, 0.012);
+      const g = new THREE.BoxGeometry(0.44, 0.21, 0.21);
       paintMasks(g, (x, y, z, nx, ny, nz, out) => {
         out[0] = 0.7;
         out[1] = 0.3 + Math.max(0, -ny) * 0.5;
@@ -212,7 +213,8 @@ export function registerDressingProps(A, rng) {
       });
       g.translate(0, 0.105, 0);
       return g;
-    })()
+    })(),
+    { maxDist: 32 }
   );
 
   // A stack of flat bread crates / produce trays for the stalls.
@@ -222,7 +224,7 @@ export function registerDressingProps(A, rng) {
     (() => {
       const list = [];
       const add = (sx, sy, sz, x, y, z) => {
-        const g = chamferBox(sx, sy, sz, 0.005);
+        const g = new THREE.BoxGeometry(sx, sy, sz);
         g.translate(x, y, z);
         list.push(g);
       };
@@ -238,7 +240,8 @@ export function registerDressingProps(A, rng) {
         out[1] = 0.35;
       });
       return g;
-    })()
+    })(),
+    { maxDist: 36 }
   );
 
   // Produce heap: a lumpy mound that sits in a tray.
@@ -257,7 +260,7 @@ export function registerDressingProps(A, rng) {
       fillMasks(g, 0.15, 0.2, 0.1);
       return g;
     })(),
-    { maxDist: 60 }
+    { maxDist: 32 }
   );
 
   // Wall conduit box — small, but it is what makes a facade look serviced.
@@ -266,9 +269,9 @@ export function registerDressingProps(A, rng) {
     'metal_dark',
     (() => {
       const list = [];
-      const b = chamferBox(0.2, 0.26, 0.11, 0.008);
+      const b = new THREE.BoxGeometry(0.2, 0.26, 0.11);
       list.push(b);
-      const lid = chamferBox(0.17, 0.22, 0.02, 0.004);
+      const lid = new THREE.BoxGeometry(0.17, 0.22, 0.02);
       lid.translate(0, 0, 0.065);
       list.push(lid);
       const g = mergeSimple(list);
@@ -279,7 +282,7 @@ export function registerDressingProps(A, rng) {
       });
       return g;
     })(),
-    { maxDist: 55 }
+    { maxDist: 35 }
   );
 
   // Cheap plastic chair — one is on every roof and outside every shop.
@@ -288,12 +291,12 @@ export function registerDressingProps(A, rng) {
     'wood_prop',
     (() => {
       const list = [];
-      const top = chamferBox(0.34, 0.04, 0.34, 0.01);
+      const top = new THREE.BoxGeometry(0.34, 0.04, 0.34);
       top.translate(0, 0.42, 0);
       list.push(top);
       for (const sx of [-1, 1])
         for (const sz of [-1, 1]) {
-          const leg = chamferBox(0.035, 0.42, 0.035, 0.005);
+          const leg = new THREE.BoxGeometry(0.035, 0.42, 0.035);
           leg.applyMatrix4(
             _m.makeRotationZ(sx * 0.06).setPosition(sx * 0.13, 0.21, sz * 0.13)
           );
@@ -306,7 +309,8 @@ export function registerDressingProps(A, rng) {
         out[1] = 0.3 + Math.max(0, -ny) * 0.4;
       });
       return g;
-    })()
+    })(),
+    { maxDist: 34 }
   );
   return A;
 }
@@ -419,7 +423,7 @@ function streetFloor(A, rng) {
           host.plinthKey ?? 'concrete',
           BOX_THIN(A),
           LL(IDENT, px, WH + h / 2 - 0.025, cz, 0, 0.034, h, seg * 0.99),
-          { masks: [0.0, 1.0, 0.85] }
+          { masks: [0.0, 1.0, 0.85], detail: true }
         );
         // and a low fillet of swept grit in the corner itself
         if (rng.float() < 0.75) {
@@ -430,7 +434,7 @@ function streetFloor(A, rng) {
             'dirt',
             g,
             LL(IDENT, side * (KB - 0.04), WH - 0.012, cz, side > 0 ? Math.PI / 2 : -Math.PI / 2, 1, 1, 1),
-            { masks: [0.1, 0.95, 0.7] }
+            { masks: [0.1, 0.95, 0.7], detail: true }
           );
         }
       }
@@ -487,6 +491,7 @@ function streetFloor(A, rng) {
     const g = driftBerm(rng, len, rng.range(0.35, 0.8), rng.range(0.05, 0.14), { nz: 3 });
     A.addOnce('sand', g, LL(IDENT, side * (HW + 0.12), 0.02, cz, side > 0 ? -Math.PI / 2 : Math.PI / 2, 1, 1, 1), {
       masks: [0.15, 0.5, 0.3],
+      detail: true,
     });
   }
 
@@ -499,7 +504,7 @@ function streetFloor(A, rng) {
       const len = rng.range(5.0, 13.0);
       const x = side * rng.range(1.25, 1.95);
       const camber = (1 - (x / HW) ** 2) * 0.055 + 0.038;
-      const g = patchGeometry(rng, 0.34, { lobes: 13, wobble: 0.28 });
+      const g = patchGeometry(rng, 0.34, { lobes: 7, wobble: 0.28 });
       A.addOnce(
         'road_rut',
         g,
@@ -1434,7 +1439,7 @@ function dressBuilding(A, rng, info) {
           'plaster_sand',
           BOX_FINE(A),
           LL(pm, wnd.x + dx, wnd.y - 0.75 - runH / 2, -0.004, 0, 0.16, runH, 0.008),
-          { masks: [0.0, 1.0, 0.75] }
+          { masks: [0.0, 1.0, 0.75], detail: true }
         );
       }
     }
@@ -1447,7 +1452,7 @@ function dressBuilding(A, rng, info) {
       const a = worldOf(pm, wnd.x - wnd.w / 2 - 0.1, wnd.y + 0.5, -0.12).slice();
       const b = worldOf(pm, wnd.x + wnd.w / 2 + 0.1, wnd.y + 0.45, -0.12).slice();
       const line = catenaryTube(a, b, 0.08, 0.008, { seg: 6, radial: 4 });
-      A.addOnce('metal_dark', line, null, { masks: [0.3, 0.6, 0] });
+      A.addOnce('metal_dark', line, null, { masks: [0.3, 0.6, 0], detail: true });
       for (let i = 0; i < 2; i++) {
         const t = 0.3 + i * 0.4;
         const cloth = clothGeometry(rng.range(0.3, 0.5), rng.range(0.4, 0.7), {
@@ -1469,7 +1474,7 @@ function dressBuilding(A, rng, info) {
             a[2] + (b[2] - a[2]) * t,
             ryOf(pm) + Math.PI / 2
           ),
-          { masks: [0.35, 0.6, 0.2] }
+          { masks: [0.35, 0.6, 0.2], detail: true }
         );
       }
     }
@@ -2220,7 +2225,7 @@ export function buildPerimeter(A, rng) {
     const dz = z1 - z0;
     const len = Math.hypot(dx, dz);
     const ry = Math.atan2(dx, dz) - Math.PI / 2;
-    const n = Math.round(len / 4);
+    const n = Math.round(len / 8);
     for (let i = 0; i < n; i++) {
       const t = (i + 0.5) / n;
       const px = x0 + dx * t;
@@ -2228,11 +2233,11 @@ export function buildPerimeter(A, rng) {
       const h = rng.range(3.0, 3.8);
       A.add(
         rng.pick(['plaster_sand', 'plaster_cream', 'concrete']),
-        BOX(A),
+        BOX_THIN(A),
         LL(IDENT, px, h / 2, pz, ry, len / n + 0.05, h, 0.4),
         { masks: [0.5, 0.7, 0.4] }
       );
-      A.add('concrete', BOX_SOFT(A), LL(IDENT, px, h + 0.06, pz, ry, len / n + 0.14, 0.12, 0.54), {
+      A.add('concrete', BOX_THIN(A), LL(IDENT, px, h + 0.06, pz, ry, len / n + 0.14, 0.12, 0.54), {
         masks: [0.8, 0.4, 0.15],
       });
       A.box('concrete', px, h / 2, pz, len / n + 0.05, h, 0.45, ry);

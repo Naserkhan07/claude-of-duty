@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { box, blob, latheZ, rodZ, dome, extrude, roundRect, ring, mergeAll } from './geometry.js';
+import { box, blob, latheZ, rodZ, dome, extrude, roundRect, ring, mergeAll, mergeRaw } from './geometry.js';
 
 /**
  * First-person arms.
@@ -61,7 +61,7 @@ function segment(len, r0, r1) {
       [len, r1 * 0.35],
       [len, 0],
     ],
-    12
+    8
   );
   g.scale(1, 0.88, 1); // fingers are wider than they are deep
   g.rotateY(Math.PI); // extend along -Z
@@ -70,7 +70,7 @@ function segment(len, r0, r1) {
 
 /** Padded segment cover on the dorsal side (glove reinforcement). */
 function segmentPad(len, r) {
-  const g = blob(r * 1.55, r * 0.55, len * 0.78, r * 0.25, 2);
+  const g = blob(r * 1.55, r * 0.55, len * 0.78, r * 0.25, 1);
   g.translate(0, r * 0.78, -len * 0.46);
   return g;
 }
@@ -133,7 +133,7 @@ function buildFinger(materials, spec) {
       j.add(pad);
     } else {
       // fingertip grip patch on the palm side
-      const tip = blob(radii[i] * 1.5, radii[i] * 0.5, lengths[i] * 0.7, radii[i] * 0.2, 2);
+      const tip = blob(radii[i] * 1.5, radii[i] * 0.5, lengths[i] * 0.7, radii[i] * 0.2, 1);
       tip.translate(0, -radii[i] * 0.72, -lengths[i] * 0.45);
       j.add(new THREE.Mesh(tip, materials.pad));
     }
@@ -165,84 +165,48 @@ function buildGlove(materials, opts = {}) {
    * ~72 mm across the wrist, so the taper is real and it is the difference
    * between a hand silhouette and a paddle.
    */
-  const palm = blob(w, h, palmLen * 0.62, 0.012 * scale, 3);
+  const palm = blob(w, h, palmLen * 0.62, 0.012 * scale, 2);
   palm.translate(0, 0, -palmLen * 0.66);
   shell.push(palm);
-  const palmRear = blob(w * 0.83, h * 0.96, palmLen * 0.52, 0.012 * scale, 3);
+  const palmRear = blob(w * 0.83, h * 0.96, palmLen * 0.52, 0.012 * scale, 2);
   palmRear.translate(0, -h * 0.01, -palmLen * 0.26);
   shell.push(palmRear);
   // Thenar (thumb muscle) and the heel of the hand.
-  const thenar = blob(w * 0.42, h * 0.92, palmLen * 0.6, 0.014 * scale, 3);
+  const thenar = blob(w * 0.42, h * 0.92, palmLen * 0.6, 0.014 * scale, 2);
   thenar.translate(w * 0.3, -h * 0.06, -palmLen * 0.3);
   shell.push(thenar);
-  const heel = blob(w * 0.92, h * 0.86, 0.03 * scale, 0.012 * scale, 3);
+  const heel = blob(w * 0.92, h * 0.86, 0.03 * scale, 0.012 * scale, 2);
   heel.translate(0, -h * 0.04, -0.012 * scale);
   shell.push(heel);
   // Knuckle lumps.
   for (let i = 0; i < 4; i++) {
     const x = w * (0.34 - i * 0.225);
-    const k = dome(0.0072 * scale, 10, 0.62);
+    const k = dome(0.0072 * scale, 6, 0.62);
     k.rotateX(-Math.PI / 2);
     k.translate(x, h * 0.42, -palmLen * 0.94);
     shell.push(k);
   }
-  const glove = new THREE.Mesh(mergeAll(shell), materials.glove);
-  root.add(glove);
-
-  /**
-   * Dorsal armour. This used to be ONE 81 x 41 mm slab across the knuckles plus a
-   * second across the back, and since the support hand presents its dorsal side
-   * straight at the camera that is precisely what the critique saw: "detached grey
-   * slabs". A real glove's knuckle guard is four separate moulded caps with
-   * flex gaps between them, and those three gaps are the entire read — they give
-   * the silhouette four lobes instead of one rectangle.
-   */
-  /**
-   * COVERAGE BUDGET: the caps plus everything else on the dorsum must not exceed
-   * 55% of the back of the hand.
-   *
-   * The previous set was four caps at 19.6% x 40% of the palm footprint (= 31%),
-   * a back panel at 72% x 30% (= 22%) and three tendon ridges — call it 57%, and
-   * because they all sat at the same height (h*0.45-0.48) with the same material
-   * they merged into ONE continuous shelf across the whole dorsum. That shelf is
-   * the "stack of slabs" read, and no amount of retinting fixes it: what the eye
-   * is objecting to is that the back of the hand has no soft glove left on it.
-   *
-   * Now: four caps at 17% x 30% (= 20.4%) over the knuckles only, and one small
-   * metacarpal panel at 44% x 22% (= 9.7%) with a clear 12% gap of bare shell
-   * between it and the caps. Total 30% — well inside budget, and there is
-   * visibly more glove than armour. The tendon ridges are gone entirely; the
-   * shell's own knuckle lumps already break that surface up, and the ridges were
-   * the thing bridging the caps into the panel.
-   */
   const pads = [];
   for (let i = 0; i < 4; i++) {
     const x = w * (0.335 - i * 0.223);
-    const cap = blob(w * 0.17, h * 0.3, palmLen * 0.3, 0.005 * scale, 3);
-    // outboard caps sit slightly lower, following the knuckle arch
+    const cap = blob(w * 0.17, h * 0.3, palmLen * 0.3, 0.005 * scale, 2);
     const drop = Math.abs(i - 1.5) > 1 ? h * 0.055 : 0;
     cap.translate(x, h * 0.46 - drop, -palmLen * 0.82);
     pads.push(cap);
   }
-  const backPanel = blob(w * 0.44, h * 0.17, palmLen * 0.22, 0.005 * scale, 3);
+  const backPanel = blob(w * 0.44, h * 0.17, palmLen * 0.22, 0.005 * scale, 2);
   backPanel.translate(0, h * 0.44, -palmLen * 0.4);
   pads.push(backPanel);
-  // Palm grip patch.
-  const patch = blob(w * 0.82, h * 0.18, palmLen * 0.66, 0.006 * scale, 3);
+  const patch = blob(w * 0.82, h * 0.18, palmLen * 0.66, 0.006 * scale, 2);
   patch.translate(0, -h * 0.52, -palmLen * 0.48);
   pads.push(patch);
-  root.add(new THREE.Mesh(mergeAll(pads), materials.pad));
 
-  // Seams down the sides of the hand.
-  const seams = [];
   for (const sx of [-1, 1]) {
     const s = box(0.0016 * scale, h * 0.5, palmLen * 0.8, 0.0004, 1);
     s.translate(sx * w * 0.5, 0, -palmLen * 0.5);
-    seams.push(s);
+    pads.push(s);
   }
-  root.add(new THREE.Mesh(mergeAll(seams), materials.pad));
 
-  // Wrist cuff + strap + a small steel keeper.
   const cuff = latheZ(
     [
       [0, w * 0.44],
@@ -250,12 +214,14 @@ function buildGlove(materials, opts = {}) {
       [0.03 * scale, w * 0.46],
       [0.034 * scale, w * 0.42],
     ],
-    16
+    12
   );
   cuff.scale(1, 0.82, 1);
-  const cuffMesh = new THREE.Mesh(cuff, materials.glove);
-  cuffMesh.position.z = 0.004 * scale;
-  root.add(cuffMesh);
+  cuff.translate(0, 0, 0.004 * scale);
+  shell.push(cuff);
+  const glove = new THREE.Mesh(mergeAll(shell), materials.glove);
+  root.add(glove);
+
   const strap = latheZ(
     [
       [0, w * 0.47],
@@ -263,12 +229,12 @@ function buildGlove(materials, opts = {}) {
       [0.009 * scale, w * 0.5],
       [0.0112 * scale, w * 0.47],
     ],
-    16
+    12
   );
   strap.scale(1, 0.82, 1);
-  const strapMesh = new THREE.Mesh(strap, materials.pad);
-  strapMesh.position.z = 0.02 * scale;
-  root.add(strapMesh);
+  strap.translate(0, 0, 0.02 * scale);
+  pads.push(strap);
+  root.add(new THREE.Mesh(mergeAll(pads), materials.pad));
 
   return root;
 }
@@ -317,10 +283,10 @@ function buildThumb(materials, scale = 1, spec = THUMB) {
   j2.add(s2);
   // Grip patch on the PALMAR side of the pad, matching the fingers, and a small
   // dorsal nail plate.
-  const pad = blob(spec.r2 * 1.6 * scale, spec.r2 * 0.55 * scale, spec.l1 * 0.66 * scale, 0.0012, 2);
+  const pad = blob(spec.r2 * 1.6 * scale, spec.r2 * 0.55 * scale, spec.l1 * 0.66 * scale, 0.0012, 1);
   pad.translate(0, -spec.r2 * 0.78 * scale, -spec.l1 * 0.45 * scale);
   j2.add(new THREE.Mesh(pad, materials.pad));
-  const nail = blob(0.011 * scale, 0.0035 * scale, 0.016 * scale, 0.0012, 2);
+  const nail = blob(0.011 * scale, 0.0035 * scale, 0.016 * scale, 0.0012, 1);
   nail.translate(0, spec.r2 * scale, -0.016 * scale);
   j2.add(new THREE.Mesh(nail, materials.pad));
   return { root, joints: [j1, j2] };
@@ -342,7 +308,7 @@ function buildSleeve(material, len, r0, r1, opts = {}) {
    * silhouette — countable, and countable facets are exactly what the critique
    * measured. 32 takes it to 0.28 px, under the AA threshold.
    */
-  const SEG = 32;
+  const SEG = 18;
   /**
    * The shell profile is no longer a smooth cone. A sleeved forearm has three
    * things a cone does not: the fabric is loose so it bells slightly behind the
@@ -380,7 +346,7 @@ function buildSleeve(material, len, r0, r1, opts = {}) {
       [len + r1 * 0.8, r1 * 0.4],
       [len + r1 * 0.85, 0],
     ],
-    20
+    12
   );
   joint.scale(1, 0.94, 1);
   parts.push(joint);
@@ -400,7 +366,7 @@ function buildSleeve(material, len, r0, r1, opts = {}) {
     // deterministic wobble, so captures stay byte-identical
     const j = Math.sin(i * 2.399 + 0.7) * 0.5 + Math.sin(i * 5.13) * 0.25;
     const r = (r0 + (r1 - r0) * t) * (1 + j * 0.06);
-    const f = ring(r * 0.985, r * (0.085 + j * 0.03), 24, 6);
+    const f = ring(r * 0.985, r * (0.085 + j * 0.03), 14, 4);
     f.rotateX(Math.PI / 2);
     f.rotateY(j * 0.12);
     f.scale(1, 0.93, 1);
@@ -422,7 +388,7 @@ function buildSleeve(material, len, r0, r1, opts = {}) {
         [len * 0.78, r0 * 0.13],
         [len * 0.86, 0],
       ],
-      10
+      6
     );
     w.scale(1, 0.5, 1);
     w.rotateZ(sx * 0.4);
@@ -430,7 +396,7 @@ function buildSleeve(material, len, r0, r1, opts = {}) {
     parts.push(w);
   }
   if (opts.elbowPad) {
-    const pad = blob(r0 * 1.5, r0 * 0.6, len * 0.3, r0 * 0.3, 3);
+    const pad = blob(r0 * 1.5, r0 * 0.6, len * 0.3, r0 * 0.3, 1);
     pad.translate(0, r0 * 0.75, len * 0.12);
     parts.push(pad);
   }
@@ -595,10 +561,19 @@ export class Arm {
     this.handInner.scale.x = side < 0 ? 1 : -1;
     this.hand.add(this.handInner);
     this.glove = buildGlove(materials, { scale: this.scale });
+    this._rigGroup = new THREE.Object3D();
+    while (this.glove.children.length) this._rigGroup.add(this.glove.children[0]);
+    this.glove.add(this._rigGroup);
+    this._poseHost = new THREE.Object3D();
+    this.glove.add(this._poseHost);
+    this._poseCache = new Map();
+    this._activePoseGroup = null;
+    this._canBakePoses = false;
+    this._fitting = false;
     this.handInner.add(this.glove);
     this.root.add(this.hand);
 
-    // Fingers: index is separate so it can work the trigger.
+    // Fingers: index is separate on the shooting arm (side > 0) so setTrigger() moves it live.
     const fingerSpecs = [
       { x: 0.0298, len: [0.045, 0.028, 0.022], r: [0.0102, 0.0096, 0.0086, 0.0062] }, // index
       { x: 0.0102, len: [0.049, 0.031, 0.023], r: [0.0104, 0.0098, 0.0088, 0.0064] },
@@ -606,8 +581,6 @@ export class Arm {
       { x: -0.0298, len: [0.038, 0.024, 0.02], r: [0.0092, 0.0086, 0.0078, 0.0056] },
     ];
     this.fingers = [];
-    // Per-segment dimensions, kept so `fitToCylinder` can walk the chain without
-    // re-deriving them.
     this._segRadius = fingerSpecs.map((s) => s.r.map((v) => v * this.scale));
     this._segLength = fingerSpecs.map((s) => s.len.map((v) => v * this.scale));
     for (let i = 0; i < 4; i++) {
@@ -617,25 +590,16 @@ export class Arm {
         radii: sp.r.map((v) => v * this.scale),
         curl: [0, 0, 0],
       });
-      // The metacarpophalangeal joints sit on the PALMAR half of the hand, not on
-      // its centre line. 3.5 mm dorsal put every finger's axis 10 mm further from
-      // whatever the hand was gripping than the palm's own contact surface, so a
-      // palm placed flush on a handguard still left the fingers hovering 8-14 mm
-      // clear of it — the daylight the critique measured. -6 mm puts the finger
-      // axis 8 mm off the palm's contact plane, which is one finger radius.
       f.root.position.set(sp.x * this.scale, -0.006 * this.scale, -0.096 * this.scale);
-      // fingers fan out very slightly
       f.root.rotation.y = -sp.x * 2.2;
-      this.glove.add(f.root);
+      if (i === 0 && this.side > 0) this.glove.add(f.root);
+      else this._rigGroup.add(f.root);
       this.fingers.push(f);
     }
     this.thumb = buildThumb(materials, this.scale, THUMB);
-    // The carpometacarpal joint is palmar and a little further into the hand than
-    // the old placement: a thumb rooted on the hand's centre plane rotates in the
-    // plane of the back of the hand, which is why the old one read as a spur.
     this.thumb.root.position.set(0.037 * this.scale, -0.009 * this.scale, -0.04 * this.scale);
     this.thumb.root.rotation.set(0.2, -0.95, -0.5);
-    this.glove.add(this.thumb.root);
+    this._rigGroup.add(this.thumb.root);
 
     // Same rule as the weapon: receive the world sun shadow, cast nothing.
     this.root.traverse((o) => {
@@ -688,6 +652,9 @@ export class Arm {
    * @returns {THREE.Vector3[]}   contact points, arm-root space (for baked AO)
    */
   fitToCylinder(handPos, handQuat, axisPoint, axisDir, radius, opts = {}) {
+    this._fitting = true;
+    this._rigGroup.visible = true;
+    this._poseHost.visible = false;
     const clearance = opts.clearance ?? 0.001;
     const poseName = opts.poseName ?? this.pose;
     const base = this.poses[poseName] ?? HAND_POSES[poseName] ?? HAND_POSES.clamp;
@@ -861,7 +828,9 @@ export class Arm {
     contacts.push(tp);
 
     this.poses[poseName] = { fingers, thumb, thumbBase };
-    this.pose = poseName;
+    this._poseCache.delete(poseName);
+    this._fitting = false;
+    this.setPose(poseName);
     return contacts;
   }
 
@@ -915,6 +884,8 @@ export class Arm {
       bake(o.geometry, { wear: 1, grime: 1, ao: 1, edgeThreshold: 0.09, rng });
       shape(o.geometry, prof);
     });
+    this._canBakePoses = true;
+    this._clearPoseCache();
     return this;
   }
 
@@ -940,7 +911,7 @@ export class Arm {
     _fitInv.copy(this.root.matrixWorld).invert();
     const r2 = radius * radius;
     this.glove.traverse((o) => {
-      if (!o.isMesh) return;
+      if (!o.isMesh || o.parent?.parent === this._poseHost) return;
       const geo = o.geometry;
       const pos = geo.getAttribute('position');
       if (!pos) return;
@@ -965,7 +936,49 @@ export class Arm {
       }
       col.needsUpdate = true;
     });
+    this._clearPoseCache();
     return this;
+  }
+
+  _clearPoseCache() {
+    for (const grp of this._poseCache.values()) {
+      grp.traverse((o) => {
+        if (o.isMesh) o.geometry.dispose();
+      });
+      this._poseHost.remove(grp);
+    }
+    this._poseCache.clear();
+    this._activePoseGroup = null;
+  }
+
+  _buildPoseGroup(name) {
+    this.root.updateMatrixWorld(true);
+    _fitInv.copy(this.glove.matrixWorld).invert();
+    const byMat = new Map();
+    this._rigGroup.traverse((o) => {
+      if (!o.isMesh) return;
+      const g = o.geometry.clone();
+      _fitM.multiplyMatrices(_fitInv, o.matrixWorld);
+      g.applyMatrix4(_fitM);
+      let arr = byMat.get(o.material);
+      if (!arr) byMat.set(o.material, (arr = []));
+      arr.push(g);
+    });
+    const grp = new THREE.Group();
+    grp.name = `pose-${name}`;
+    for (const [mat, list] of byMat) {
+      const merged = mergeRaw(list);
+      if (!merged) continue;
+      const m = new THREE.Mesh(merged, mat);
+      m.castShadow = false;
+      m.receiveShadow = true;
+      m.frustumCulled = false;
+      grp.add(m);
+    }
+    grp.visible = false;
+    this._poseHost.add(grp);
+    this._poseCache.set(name, grp);
+    return grp;
   }
 
   /** Static finger poses. The trigger finger is driven separately. */
@@ -979,6 +992,18 @@ export class Arm {
     this.thumb.joints[1].rotation.x = -P.thumb[1];
     if (P.thumbBase) this.thumb.root.rotation.fromArray(P.thumbBase);
     this.pose = name;
+    if (!this._canBakePoses || this._fitting) {
+      this._rigGroup.visible = true;
+      this._poseHost.visible = false;
+      return this;
+    }
+    let grp = this._poseCache.get(name);
+    if (!grp) grp = this._buildPoseGroup(name);
+    if (this._activePoseGroup && this._activePoseGroup !== grp) this._activePoseGroup.visible = false;
+    grp.visible = true;
+    this._activePoseGroup = grp;
+    this._rigGroup.visible = false;
+    this._poseHost.visible = true;
     return this;
   }
 
@@ -1042,6 +1067,7 @@ export class Arm {
   }
 
   dispose() {
+    this._clearPoseCache();
     this.root.traverse((o) => {
       if (o.isMesh) o.geometry.dispose();
     });

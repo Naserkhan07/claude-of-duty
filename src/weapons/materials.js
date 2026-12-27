@@ -57,7 +57,16 @@ const c = (r, g, b) => new THREE.Color(r, g, b);
  * actually bites: three ignores `material.envMapIntensity` for a material lit by
  * `scene.environment` alone.
  */
-export const ENV_OCCLUSION = 0.24;
+export const ENV_OCCLUSION = 0.38;
+
+export const WEAPON_SKINS = {
+  default: { id: 'default', name: 'ANODIZED SLATE', alu: [0.36, 0.38, 0.43], fine: [0.18, 0.19, 0.22], rough: 0.58, metalWear: 0.85 },
+  gold_ops: { id: 'gold_ops', name: 'ROYAL GOLD', alu: [0.95, 0.72, 0.24], fine: [0.68, 0.52, 0.18], rough: 0.34, metalWear: 0.95 },
+  crimson_carbon: { id: 'crimson_carbon', name: 'CRIMSON CARBON', alu: [0.62, 0.14, 0.16], fine: [0.18, 0.12, 0.14], rough: 0.44, metalWear: 0.8 },
+  arctic_digital: { id: 'arctic_digital', name: 'ARCTIC FROST', alu: [0.68, 0.74, 0.82], fine: [0.42, 0.48, 0.56], rough: 0.52, metalWear: 0.75 },
+  emerald_viper: { id: 'emerald_viper', name: 'EMERALD VIPER', alu: [0.22, 0.56, 0.34], fine: [0.15, 0.32, 0.22], rough: 0.46, metalWear: 0.85 },
+  obsidian_chrome: { id: 'obsidian_chrome', name: 'OBSIDIAN CHROME', alu: [0.22, 0.24, 0.28], fine: [0.52, 0.55, 0.62], rough: 0.28, metalWear: 1.0 },
+};
 
 /**
  * key -> [libraryName, opts]
@@ -136,64 +145,14 @@ export const WEAPON_MATERIALS = {
        *
        * The hue is unchanged: 0.285/0.302/0.349 is the same cool blue-grey ratio.
        */
-      tint: c(0.285, 0.302, 0.349),
-      /**
-       * `roughness` is [scale, offset, minimum] against the surface's own ORM
-       * green channel (see materials/shader.js), so raising the scale raises the
-       * whole range. 0.66/0.09 with a hard 0.24 floor lands the anodising at
-       * 0.31-0.53 — matte, but with enough range left that the detail layer's
-       * roughness modulation is visible as a grain.
-       */
-      roughness: [0.66, 0.09, 0.24],
-      three: { physical: true, specularIntensity: 0.11 },
-      /**
-       * normalStrength 0.5 -> 1.05 and the detail layer's amplitudes roughly
-       * tripled. Both were tuned when the surface was specular-dominated, where a
-       * normal perturbation only shifts the lobe around and an albedo perturbation
-       * does nothing at all; the sensible response then was to keep them tiny so
-       * they did not make the Fresnel sheet boil. With diffuse in charge they are
-       * the texture, and a 1.5 mm anodising grain at 0.14 albedo amplitude is
-       * invisible.
-       *
-       * detail = [tiles-per-base-tile, normalAmp, albedoAmp, fadeMetres]. 20 tiles
-       * over a 95 mm base tile is a 4.75 mm cell; the fade stays at 5 m so it is
-       * at full strength everywhere the gun ever is.
-       */
-      normalStrength: 1.5,
-      detail: [22, 1.2, 0.72, 5],
-      /**
-       * The vertex edge mask bleeds across chamfered panels (they have no interior
-       * vertices), so the amplitude stays LOW and the exponent applied in
-       * viewmodel.js keeps it on the outer millimetre.
-       *
-       * The wear layer is a MIX toward wearColor, so its screen contrast depends on
-       * the ratio wearColor/albedo — and albedo just went up 3x, which cuts that
-       * ratio from 23:1 to 7.6:1. So the amplitude can come back UP (0.12 -> 0.26)
-       * and finally do what it is for: bare bright alloy on the charging-handle
-       * path, the magwell mouth and the rail crowns, at a contrast that reads as
-       * polished metal rather than as a white comb.
-       */
-      wear: [0.2, 0.6, 0.5, 0],
-      /**
-       * MEASURED, and this is the fix for "bright cream blocky bits" — the pale
-       * boxes scattered over the receiver flank that read as unpainted plastic.
-       *
-       * They are the edge-wear layer. The vertex mask marks convex geometry, and on
-       * a SMALL part (a bolt-catch boss, a takedown pin head, a mag-release fence)
-       * every vertex is convex, so the whole part gets painted with wearColor. At
-       * 0x585c63 that is 0.107 linear — ELEVEN times the anodising's 0.0095 — and
-       * `wearMaterial` was also flipping it to metalness 1 at roughness 0.30, i.e.
-       * a polished mirror. The result was a dotted white outline round every small
-       * boss, exactly as if the vertices had been highlighted, which is what it was.
-       *
-       * Bare aluminium really is ~30x the albedo of black anodising, but it is a
-       * METAL, and a rubbed edge on a real rifle is a hairline. 0x3c4046 is 0.037
-       * linear, ~3.9x the oxide, which reads as polished alloy without leaving the
-       * exposure band; roughness 0.30 -> 0.54 and metalness 1.0 -> 0.8 take the
-       * mirror out of it.
-       */
-      wearColor: 0x34383d,
-      wearMaterial: [0.54, 0.8, 0, 0.8],
+      tint: c(0.36, 0.38, 0.43),
+      roughness: [0.58, 0.08, 0.22],
+      three: { physical: true, specularIntensity: 0.22 },
+      normalStrength: 1.65,
+      detail: [24, 1.35, 0.88, 5],
+      wear: [0.26, 0.65, 0.55, 0],
+      wearColor: 0x525860,
+      wearMaterial: [0.46, 0.85, 0, 0.85],
       grimeColor: 0x0b0a08,
     },
   ],
@@ -1199,6 +1158,24 @@ export class WeaponMaterials {
     this.cache.set(key, m);
     this.owned.push(m);
     return m;
+  }
+
+  /** Live-swap weapon finish / Store skin cleanly without recompiling shaders. */
+  applySkin(skinId = 'default') {
+    const sk = WEAPON_SKINS[skinId] ?? WEAPON_SKINS.default;
+    const setTint = (key, rgb) => {
+      const m = this.cache.get(`m:${key}`);
+      if (!m) return;
+      const ow = m.userData?.owParams;
+      if (ow?.uTint?.value?.setRGB) ow.uTint.value.setRGB(rgb[0], rgb[1], rgb[2]);
+      else if (m.color) m.color.setRGB(rgb[0], rgb[1], rgb[2]);
+    };
+    setTint('alu', sk.alu);
+    setTint('alu_fine', sk.fine);
+    const aluMat = this.cache.get('m:alu');
+    if (aluMat) aluMat.roughness = sk.rough;
+    this.activeSkin = sk.id;
+    return sk;
   }
 
   dispose() {

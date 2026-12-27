@@ -76,7 +76,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   h -= scr * 0.010;
 
   // ---- grime ----
-  float grime = smoothstep(0.55, 0.9, owFbm01(vec2(p.x * 5.0, p.y * 0.8), vec2(P.x * 5.0, max(P.y, 1.0)), 5, 0.55));
+  float grime = smoothstep(0.55, 0.9, owFbm01(vec2(p.x * 5.0, p.y * 0.8), vec2(P.x * 5.0, max(P.y, 1.0)), 3, 0.55));
   c *= 1.0 - grime * 0.25;
   rough += grime * 0.08;
 
@@ -93,18 +93,18 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   vec2 p = uv * P + uSeed * 11.3;
 
   // ---- substrate: steel with a mill finish ----
-  float mill = owFbm01(owShear(p * 5.0, 1.0, 8.0), owShearPer(P * 5.0, 8.0), 4, 0.5);
+  float mill = owFbm01(owShear(p * 5.0, 1.0, 8.0), owShearPer(P * 5.0, 8.0), 3, 0.5);
   vec3 steel = owSRGB(vec3(0.330, 0.335, 0.345)) * (0.88 + 0.2 * mill);
 
   // ---- rust that has crept under the paint ----
-  float bloom = 1.0 - owBillow(owWarp(p * 1.8, P * 1.8, 1.1, 4), P * 1.8, 5, 0.6);
+  float bloom = 1.0 - owBillow(owWarp(p * 1.8, P * 1.8, 1.1, 2), P * 1.8, 3, 0.6);
   float rustField = smoothstep(0.60, 0.92, bloom);
-  float rustGrain = owFbm01(p * 22.0, P * 22.0, 4, 0.55);
+  float rustGrain = owFbm01(p * 22.0, P * 22.0, 3, 0.55);
   vec3 rustCol = owRustColour(rustField, rustGrain);
 
   // ---- paint: an industrial coat with roller texture and orange peel ----
-  float peel = owFbm01(p * 22.0, P * 22.0, 4, 0.5);
-  float roller = owFbm01(owShear(p * 2.0, 0.0, 3.0), owShearPer(P * 2.0, 3.0), 4, 0.5);
+  float peel = rustGrain;
+  float roller = owFbm01(owShear(p * 2.0, 0.0, 3.0), owShearPer(P * 2.0, 3.0), 3, 0.5);
   vec3 paint = uTintA * (0.90 + 0.16 * roller);
   paint *= 0.96 + 0.08 * peel;
   // sun-bleached on the up-facing halves
@@ -112,7 +112,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   paint = mix(paint, paint * 1.25 + 0.03, bleach * 0.5);
 
   // ---- chipping: paint fails at scratches, impacts and along its own edges ----
-  float chipField = owFbm01(owWarp(p * 2.6 + 4.0, P * 2.6, 0.9, 3), P * 2.6, 5, 0.55);
+  float chipField = owFbm01(owWarp(p * 2.6 + 4.0, P * 2.6, 0.9, 2), P * 2.6, 3, 0.55);
   float chipEdge = owFbm01(p * 12.0, P * 12.0, 4, 0.5);
   // Paint mostly holds: only the top of the distribution actually fails, and
   // it fails hardest where rust is already lifting it from underneath.

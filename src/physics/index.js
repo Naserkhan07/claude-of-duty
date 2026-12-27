@@ -68,6 +68,7 @@
 
 import * as THREE from 'three';
 import { UNITS } from '../core/config.js';
+import { loadWasmKernel } from '../core/wasm.js';
 import { StaticWorld } from './bvh.js';
 import { CharacterController } from './character.js';
 import { RigidBody, RigidBodyWorld } from './rigidbody.js';
@@ -241,6 +242,7 @@ export class PhysicsSystem {
 
   async init(ctx) {
     this.ctx = ctx;
+    await loadWasmKernel();
     this.rng = ctx.rng.fork();
     this.ballistics.rng = this.rng;
     this.debug = new PhysicsDebugView(ctx.scene);

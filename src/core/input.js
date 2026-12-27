@@ -91,18 +91,27 @@ export class Input {
   requestPointerLock() {
     // Chrome returns a promise that rejects if the document is not eligible
     // (headless capture, an iframe, a lock request too soon after an exit).
-    // An unhandled rejection there shows up as a page error in the harness, so
-    // swallow it: failing to lock is not a game error.
+    // Request unadjustedMovement first to bypass Windows OS pointer acceleration
+    // and high-polling-rate Chromium pointer-lock stutters, falling back cleanly.
+    const lockPlain = () => {
+      try {
+        const p = this.canvas.requestPointerLock?.();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+      } catch {
+        /* not eligible — keep running unlocked */
+      }
+    };
     try {
-      const p = this.canvas.requestPointerLock?.();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
+      const p = this.canvas.requestPointerLock?.({ unadjustedMovement: true });
+      if (p && typeof p.catch === 'function') p.catch(lockPlain);
     } catch {
-      /* not eligible — keep running unlocked */
+      lockPlain();
     }
   }
 
   _onKeyDown(e) {
     if (!this.enabled) return;
+    if (e.target?.closest?.('input, textarea, select')) return;
     if (e.repeat) return;
     // Let devtools/refresh through; swallow everything else the game binds.
     if (!e.metaKey && !e.ctrlKey) e.preventDefault();
@@ -116,7 +125,8 @@ export class Input {
 
   _onMouseDown(e) {
     if (!this.enabled) return;
-    if (!this.pointerLocked && e.button === 0) this.requestPointerLock();
+    if (e.target !== this.canvas && e.target?.closest?.('button, input, select, .nr-host, .ow-lobby, .ow-menu, .ow-kia')) return;
+    if (!this.pointerLocked && e.button === 0 && e.target === this.canvas) this.requestPointerLock();
     this._pendingDown.add(`Mouse${e.button}`);
   }
 
@@ -127,9 +137,24 @@ export class Input {
 
   _onMouseMove(e) {
     if (!this.enabled || !this.pointerLocked || this.frozen) return;
-    // movementX/Y is already relative and unaffected by cursor clamping.
-    this._rawLook.x += e.movementX ?? 0;
-    this._rawLook.y += e.movementY ?? 0;
+    // Use coalesced events when available so high-polling mice don't bunch up,
+    // and filter out single-event Chromium pointer-lock warp spike glitches.
+    const events = typeof e.getCoalescedEvents === 'function' ? e.getCoalescedEvents() : null;
+    if (events && events.length > 0) {
+      for (let i = 0; i < events.length; i++) {
+        const dx = events[i].movementX ?? 0;
+        const dy = events[i].movementY ?? 0;
+        if (Math.abs(dx) > 350 || Math.abs(dy) > 350) continue;
+        this._rawLook.x += dx;
+        this._rawLook.y += dy;
+      }
+    } else {
+      const dx = e.movementX ?? 0;
+      const dy = e.movementY ?? 0;
+      if (Math.abs(dx) > 350 || Math.abs(dy) > 350) return;
+      this._rawLook.x += dx;
+      this._rawLook.y += dy;
+    }
   }
 
   _onWheel(e) {

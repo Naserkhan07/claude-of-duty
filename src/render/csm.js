@@ -31,25 +31,25 @@ const _sphere = new THREE.Sphere();
 const _rel = new THREE.Vector3();
 
 export class CascadedShadowMaps {
-  constructor(renderer, opts) {
+  constructor(renderer, opts = {}) {
     this.renderer = renderer;
-    this.cascades = Math.max(1, Math.min(4, opts.cascades | 0));
+    this.enabled = opts.enabled !== false;
+    this.cascades = this.enabled ? Math.max(1, Math.min(4, (opts.cascades ?? 3) | 0)) : 1;
     // 4 x 4096 x R32F is a quarter of a gigabyte for shadows nobody can see.
     // 2048 with PCSS reads sharper than 4096 without it.
-    this.mapSize = Math.min(opts.mapSize ?? 2048, 2048);
+    this.mapSize = this.enabled ? Math.min(opts.mapSize ?? 2048, 2048) : 1;
     this.maxDistance = opts.maxDistance ?? 140;
     this.lambda = 0.86;
     this.backDistance = 140;
-    this.enabled = true;
 
     this.rt = new THREE.WebGLArrayRenderTarget(this.mapSize, this.mapSize, this.cascades, {
-      type: THREE.FloatType,
-      format: THREE.RedFormat,
+      type: this.enabled ? THREE.FloatType : THREE.UnsignedByteType,
+      format: this.enabled ? THREE.RedFormat : THREE.RGBAFormat,
       minFilter: THREE.NearestFilter,
       magFilter: THREE.NearestFilter,
       wrapS: THREE.ClampToEdgeWrapping,
       wrapT: THREE.ClampToEdgeWrapping,
-      depthBuffer: true,
+      depthBuffer: this.enabled,
       stencilBuffer: false,
       generateMipmaps: false,
     });
@@ -75,10 +75,11 @@ export class CascadedShadowMaps {
       owSunDirView: { value: new THREE.Vector3(0, 1, 0) },
       owSunDirWorld: { value: new THREE.Vector3(0, 1, 0) },
       // x strength, y tan(sun angular radius), z max filter radius (texels), w temporal rotation
-      owCsmParams: { value: new THREE.Vector4(1, 0.022, 9, 0) },
+      owCsmParams: { value: new THREE.Vector4(this.enabled ? 1 : 0, 0.022, 9, 0) },
     };
 
-    this.depthMaterial = new THREE.ShaderMaterial({
+    this.depthMaterial = this.enabled
+      ? new THREE.ShaderMaterial({
       name: 'csm-depth',
       side: THREE.DoubleSide,
       vertexShader: /* glsl */ `
@@ -102,7 +103,8 @@ export class CascadedShadowMaps {
       fragmentShader: /* glsl */ `
         void main() { gl_FragColor = vec4( gl_FragCoord.z, 0.0, 0.0, 1.0 ); }
       `,
-    });
+    })
+      : null;
 
     this._splits = new Float32Array(this.cascades + 1);
     this._prevClear = new THREE.Color();
@@ -126,6 +128,7 @@ export class CascadedShadowMaps {
 
   /** Recompute cascade fits. `sunDir` points FROM the scene TOWARD the sun. */
   update(camera, sunDir, softness = 0.022) {
+    if (!this.enabled) return;
     const n = camera.near;
     const f = Math.min(camera.far, this.maxDistance);
     const N = this.cascades;
@@ -331,6 +334,7 @@ export class CascadedShadowMaps {
    * frame's depths, and leaving them would shadow with stale blockers.
    */
   render(renderer, scene, casters = null, nCasters = 0) {
+    if (!this.enabled) return;
     const prevOverride = scene.overrideMaterial;
     const prevAutoClear = renderer.autoClear;
     renderer.getClearColor(this._prevClear);
@@ -439,7 +443,7 @@ export class CascadedShadowMaps {
   }
 
   setStrength(v) {
-    this.uniforms.owCsmParams.value.x = v;
+    this.uniforms.owCsmParams.value.x = this.enabled ? v : 0;
   }
 
   setJitter(v) {
@@ -448,7 +452,7 @@ export class CascadedShadowMaps {
 
   dispose() {
     this.rt.dispose();
-    this.depthMaterial.dispose();
+    this.depthMaterial?.dispose();
   }
 }
 
@@ -456,7 +460,18 @@ export class CascadedShadowMaps {
  * GLSL injected into every lit material. Declares the CSM uniforms and the
  * `owSunShadow()` entry point used inside the directional-light loop.
  */
-export function csmShaderChunk(cascades, quality) {
+export function csmShaderChunk(cascades, quality, enabled = true) {
+  if (!enabled) {
+    return /* glsl */ `
+#define OW_CASCADES 1
+uniform vec4 owCsmParams;
+uniform vec3 owSunDirView;
+uniform vec3 owSunDirWorld;
+float owSunShadow( vec3 lightDirView, vec3 posView, vec3 nrmView ) {
+  return 1.0;
+}
+`;
+  }
   const blockerTaps = quality >= 3 ? 16 : quality >= 2 ? 12 : 8;
   const pcfTaps = quality >= 3 ? 20 : quality >= 2 ? 14 : 8;
   const pcss = quality >= 2;

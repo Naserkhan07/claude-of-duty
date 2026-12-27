@@ -12,6 +12,8 @@ import { FxSystem } from './fx/index.js';
 import { AiSystem } from './ai/index.js';
 import { UiSystem } from './ui/index.js';
 import { AudioSystem } from './audio/index.js';
+import { GameModeSystem } from './game/modes.js';
+import { NetworkSystem } from './net/client.js';
 
 import { installShotApi } from './dev/shots.js';
 import { prewarm } from './core/prewarm.js';
@@ -25,9 +27,39 @@ const capture = params.get('capture') === '1';
 const lockstep = capture && params.get('lockstep') === '1';
 
 const config = createConfig({
-  quality: params.get('q') ?? 'ultra',
+  quality: params.get('q') ?? 'medium',
+  map: params.get('map') ?? 'market',
   deterministic: capture,
 });
+
+const bootEl = document.getElementById('bootloader');
+const bootFill = document.getElementById('boot-fill');
+const bootStatus = document.getElementById('boot-status');
+const STAGE_LABELS = {
+  render: 'INITIALIZING RENDERER…',
+  materials: 'FORGING PBR MATERIALS…',
+  sky: 'BUILDING ATMOSPHERE…',
+  physics: 'INITIALIZING PHYSICS…',
+  world: 'GENERATING LEVEL…',
+  player: 'SPAWNING OPERATOR…',
+  weapons: 'EQUIPPING ARSENAL…',
+  fx: 'PREPARING EFFECTS…',
+  ai: 'DEPLOYING SQUADS…',
+  ui: 'MOUNTING HUD…',
+  audio: 'TUNING AUDIO…',
+  modes: 'CONFIGURING RULES…',
+  net: 'CONNECTING MULTIPLAYER…',
+  ready: 'COMPILING SHADERS…',
+};
+const setBoot = (pct, label) => {
+  if (bootFill) bootFill.style.width = `${Math.max(4, Math.min(100, Math.round(pct)))}%`;
+  if (bootStatus && label) bootStatus.textContent = label;
+};
+const hideBoot = () => {
+  if (!bootEl) return;
+  bootEl.classList.add('done');
+  setTimeout(() => bootEl.remove(), 220);
+};
 
 const canvas = document.getElementById('game');
 
@@ -45,11 +77,16 @@ engine
   .add(FxSystem)
   .add(AiSystem)
   .add(UiSystem)
-  .add(AudioSystem);
+  .add(AudioSystem)
+  .add(GameModeSystem)
+  .add(NetworkSystem);
 
 try {
-  await engine.init();
+  await engine.init(({ index, total, id }) => {
+    setBoot((index / Math.max(1, total)) * 82, STAGE_LABELS[id] ?? 'LOADING…');
+  });
 } catch (err) {
+  bootEl?.remove();
   console.error('[boot] init failed', err);
   document.body.insertAdjacentHTML(
     'beforeend',
@@ -76,10 +113,18 @@ const shotApi = installShotApi(engine, { capture, lockstep });
 // lockstep in src/dev/shots.js; (2) `will-change: transform` on the compass strip
 // cached a composited-layer raster taken at a wall-clock-dependent moment — fixed
 // in src/ui/style.js.
-const warmup = params.get('prewarm') === '0' ? { ok: false, reason: 'disabled by ?prewarm=0' } : await prewarm(engine);
+const warmup =
+  params.get('prewarm') === '0'
+    ? { ok: false, reason: 'disabled by ?prewarm=0' }
+    : await prewarm(engine, {
+        onProgress: (p) => setBoot(82 + p * 18, 'COMPILING SHADERS…'),
+      });
 console.info('[boot] prewarm', warmup);
 window.__PREWARM__ = warmup;
+setBoot(100, 'READY');
+hideBoot();
 
+window.__ENGINE__ = engine;
 engine.start();
 
 // Capture harness handshake: only flag ready once a frame has actually landed.

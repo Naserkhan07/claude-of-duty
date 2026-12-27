@@ -18,9 +18,7 @@ import { Rng } from '../core/rng.js';
 import { WeaponMaterials } from './materials.js';
 import { Viewmodel } from './viewmodel.js';
 import { WEAPON_DEFS } from './defs.js';
-import { buildRifle } from './models/rifle.js';
-import { buildSmg } from './models/smg.js';
-import { buildPistol } from './models/pistol.js';
+import { WEAPON_BUILDERS, WEAPON_ORDER } from './models/index.js';
 
 const params = new URLSearchParams(location.search);
 const WEAPON = params.get('w') ?? 'rifle';
@@ -116,12 +114,11 @@ if (!FIRST_PERSON) {
   vm.rigOverride = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion() };
 }
 
-const builders = { rifle: buildRifle, smg: buildSmg, pistol: buildPistol };
 const stats = {};
-for (const id of ['rifle', 'smg', 'pistol']) {
+for (const id of WEAPON_ORDER) {
   const def = { ...WEAPON_DEFS[id] };
   def.cycleTime = 60 / def.rpm;
-  const entry = vm.addWeapon(builders[id](), def);
+  const entry = vm.addWeapon(WEAPON_BUILDERS[id](), def);
   stats[id] = entry.tris;
 }
 vm.setActive(WEAPON);

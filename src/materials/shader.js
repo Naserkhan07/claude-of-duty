@@ -372,23 +372,30 @@ const MAIN_FRAGMENT = /* glsl */ `
     // ---- micro detail normal, faded by distance ----
     float detFade = 1.0 - smoothstep( owDetailP.w * 0.45, owDetailP.w, owDist );
     owDetFade = detFade;
-    vec3 dn = OW_TEX( owDetailNrm, uv * owDetailP.x, ddx * owDetailP.x, ddy * owDetailP.x ).xyz * 2.0 - 1.0;
-    nT = normalize( vec3( nT.xy + dn.xy * owDetailP.y * detFade, nT.z ) );
-    #ifdef OW_DETILE
-      n2 = normalize( vec3( n2.xy + dn.xy * owDetailP.y * detFade, n2.z ) );
-      float dtm = clamp( ( texture2D( owMacroTex, ( owP.xz + owP.y * 0.7 ) * owMacroP.x * 5.0 + 0.21 ).g - 0.36 ) * 2.4, 0.0, 1.0 );
-      owHeightBlend( alb, orm, nT, alb2, orm2, n2, dtm * owRoughP.z );
-    #endif
-    // Sub-millimetre aggregate / tooth / grit: the height channel of the shared
-    // micro set drives an albedo speckle *and* the cavity height, so the layer
-    // shades instead of just tinting.
-    vec4 dTex = OW_TEX( owDetailTex, uv * owDetailP.x, ddx * owDetailP.x, ddy * owDetailP.x );
-    owMicro = ( dTex.a - 0.5 ) * 2.0;
-    alb.rgb *= 1.0 + ( owMicro * 0.95 + ( dTex.r - 0.5 ) * 1.25 ) * owDetailP.z * detFade;
-    // Aggregate reads dark in its troughs even in full sun, because a trough
-    // is a tiny occluded pocket. Modulating only the albedo gives a washed
-    // pattern; darkening the cavity as well is what makes it read as depth.
-    orm.r *= 1.0 - max( -owMicro, 0.0 ) * 0.30 * owDetailP.z * detFade;
+    if ( detFade > 0.01 ) {
+      vec3 dn = OW_TEX( owDetailNrm, uv * owDetailP.x, ddx * owDetailP.x, ddy * owDetailP.x ).xyz * 2.0 - 1.0;
+      nT = normalize( vec3( nT.xy + dn.xy * owDetailP.y * detFade, nT.z ) );
+      #ifdef OW_DETILE
+        n2 = normalize( vec3( n2.xy + dn.xy * owDetailP.y * detFade, n2.z ) );
+        float dtm = clamp( ( texture2D( owMacroTex, ( owP.xz + owP.y * 0.7 ) * owMacroP.x * 5.0 + 0.21 ).g - 0.36 ) * 2.4, 0.0, 1.0 );
+        owHeightBlend( alb, orm, nT, alb2, orm2, n2, dtm * owRoughP.z );
+      #endif
+      // Sub-millimetre aggregate / tooth / grit: the height channel of the shared
+      // micro set drives an albedo speckle *and* the cavity height, so the layer
+      // shades instead of just tinting.
+      vec4 dTex = OW_TEX( owDetailTex, uv * owDetailP.x, ddx * owDetailP.x, ddy * owDetailP.x );
+      owMicro = ( dTex.a - 0.5 ) * 2.0;
+      alb.rgb *= 1.0 + ( owMicro * 0.95 + ( dTex.r - 0.5 ) * 1.25 ) * owDetailP.z * detFade;
+      // Aggregate reads dark in its troughs even in full sun, because a trough
+      // is a tiny occluded pocket. Modulating only the albedo gives a washed
+      // pattern; darkening the cavity as well is what makes it read as depth.
+      orm.r *= 1.0 - max( -owMicro, 0.0 ) * 0.30 * owDetailP.z * detFade;
+    } else {
+      #ifdef OW_DETILE
+        float dtm = clamp( ( texture2D( owMacroTex, ( owP.xz + owP.y * 0.7 ) * owMacroP.x * 5.0 + 0.21 ).g - 0.36 ) * 2.4, 0.0, 1.0 );
+        owHeightBlend( alb, orm, nT, alb2, orm2, n2, dtm * owRoughP.z );
+      #endif
+    }
 
     owHeightS = clamp( alb.a + owMicro * 0.16 * detFade, 0.0, 1.0 );
     #ifdef OW_MESH_UV

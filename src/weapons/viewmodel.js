@@ -218,15 +218,41 @@ export class Viewmodel {
     this.dotHalo = new THREE.Mesh(halo, mats.reticle(0xff2a0c, 0.34));
     this.dotRim = new THREE.Mesh(rim, mats.reticleOutline(0.85));
     this.dotRing = new THREE.Mesh(ring, mats.reticle(0xff1206, 0.95 * 0.5));
+    // Precision sniper reticle: thin crosshairs + thicker outer posts + mil ticks.
+    const crossParts = [];
+    const bar = (x, y, w, h) => {
+      const g = new THREE.PlaneGeometry(w, h);
+      g.translate(x, y, 0);
+      crossParts.push(g);
+    };
+    bar(-14, 0, 24, 0.16);
+    bar(14, 0, 24, 0.16);
+    bar(0, 14, 0.16, 24);
+    bar(0, -14, 0.16, 24);
+    bar(-20, 0, 12, 0.52);
+    bar(20, 0, 12, 0.52);
+    bar(0, -20, 0.52, 12);
+    for (const d of [3.5, 6.5, 9.5]) {
+      bar(d, 0, 0.16, 0.75);
+      bar(-d, 0, 0.16, 0.75);
+      bar(0, -d, 0.75, 0.16);
+      bar(0, d, 0.75, 0.16);
+    }
+    const crossGeo = mergeAll(crossParts);
+    this._reticleGeo.push(crossGeo);
+    this.scopeCross = new THREE.Mesh(crossGeo, mats.reticleOutline(0.92));
     this.dotHalo.renderOrder = 19;
     this.dotRim.renderOrder = 20;
     this.dotRing.renderOrder = 20;
+    this.scopeCross.renderOrder = 20;
     this.dotCore.renderOrder = 21;
     this.reticle.add(this.dotHalo);
     this.reticle.add(this.dotRim);
     this.reticle.add(this.dotRing);
+    this.reticle.add(this.scopeCross);
     this.reticle.add(this.dotCore);
-    for (const m of [this.dotCore, this.dotHalo, this.dotRim, this.dotRing]) {
+    this.scopeCross.visible = false;
+    for (const m of [this.dotCore, this.dotHalo, this.dotRim, this.dotRing, this.scopeCross]) {
       m.frustumCulled = false;
       m.userData.owNoPrepass = true;
       m.userData.owNoShadow = true;
@@ -399,6 +425,7 @@ export class Viewmodel {
     if (parts.charging && n.chargeRest) applyNode(parts.charging, n.chargeRest);
     if (parts.bolt && n.boltRest) applyNode(parts.bolt, n.boltRest);
     if (parts.slide && n.slideRest) applyNode(parts.slide, n.slideRest);
+    if (parts.pump && n.pumpRest) applyNode(parts.pump, n.pumpRest);
     if (parts.trigger && n.triggerPivot) applyNode(parts.trigger, n.triggerPivot);
     if (parts.selector && n.selectorPivot) applyNode(parts.selector, n.selectorPivot);
 
@@ -427,6 +454,7 @@ export class Viewmodel {
       chargePull: new THREE.Vector3().fromArray(model.nodes.chargePull ?? [0, 0, 0]),
       boltTravel: new THREE.Vector3().fromArray(model.nodes.boltTravel ?? [0, 0, 0]),
       slideTravel: new THREE.Vector3().fromArray(model.nodes.slideTravel ?? [0, 0, 0]),
+      pumpTravel: new THREE.Vector3().fromArray(model.nodes.pumpTravel ?? [0, 0, 0]),
       triggerPull: model.nodes.triggerPull ?? -0.3,
       magLen: model.magSize?.len ?? 0.2,
       shell: model.shell,
@@ -833,6 +861,17 @@ export class Viewmodel {
     this.rig.updateMatrix();
     this.rig.updateMatrixWorld(true);
 
+    /* -------- bolt / pump cycle (shared by hands & parts) -------------- */
+    if (this.boltCycle > 0) {
+      const cycle = Math.max(0.045, (w.def.cycleTime ?? 60 / w.def.rpm) * 0.62);
+      this.boltCycle = Math.max(0, this.boltCycle - dt / cycle);
+    }
+    const cyc = this.boltCycle;
+    const stroke = cyc > 0.55 ? (1 - cyc) / 0.45 : cyc / 0.55;
+    const clipBolt = res.active ? res.parts.bolt : 0;
+    this._boltOff = Math.max(stroke, this.boltHold, clipBolt * this.boltHold);
+    this._pumpStroke = stroke;
+
     /* -------- hands (first: the magazine can be held by one) ---------- */
     this._solveHands(w, res);
 
@@ -855,17 +894,7 @@ export class Viewmodel {
 
   _updateParts(w, dt, s, res) {
     const p = w.parts;
-
-    // Bolt / slide cycle: a fast rearward stroke and a slightly slower return.
-    if (this.boltCycle > 0) {
-      const cycle = Math.max(0.045, (w.def.cycleTime ?? 60 / w.def.rpm) * 0.62);
-      this.boltCycle = Math.max(0, this.boltCycle - dt / cycle);
-    }
-    const cyc = this.boltCycle;
-    // 1 -> 0 over the cycle: out fast, back with a small bounce.
-    const stroke = cyc > 0.55 ? (1 - cyc) / 0.45 : cyc / 0.55;
-    const clipBolt = res.active ? res.parts.bolt : 0;
-    const boltOff = Math.max(stroke, this.boltHold, clipBolt * this.boltHold);
+    const boltOff = this._boltOff ?? 0;
 
     if (p.bolt) {
       p.bolt.position.set(
@@ -879,6 +908,14 @@ export class Viewmodel {
         w.model.nodes.slideRest.pos[0] + w.slideTravel.x * boltOff,
         w.model.nodes.slideRest.pos[1] + w.slideTravel.y * boltOff,
         w.model.nodes.slideRest.pos[2] + w.slideTravel.z * boltOff
+      );
+    }
+    if (p.pump) {
+      const pumpOff = this._pumpStroke ?? 0;
+      p.pump.position.set(
+        w.model.nodes.pumpRest.pos[0] + w.pumpTravel.x * pumpOff,
+        w.model.nodes.pumpRest.pos[1] + w.pumpTravel.y * pumpOff,
+        w.model.nodes.pumpRest.pos[2] + w.pumpTravel.z * pumpOff
       );
     }
     if (p.charging) {
@@ -954,6 +991,9 @@ export class Viewmodel {
       pose = res.lhand.pose;
     }
     this._handPosL.set(pos[0], pos[1], pos[2]);
+    if (w.parts.pump && (!res.active || res.lhand.weight <= 0.5)) {
+      this._handPosL.addScaledVector(w.pumpTravel, this._pumpStroke ?? 0);
+    }
     handBasis(this._handQuatL, finger, back);
     if (pose !== this.armL.pose) this.armL.setPose(pose);
     this.armL.solve(this._handPosL, this._handQuatL);
@@ -1020,14 +1060,23 @@ export class Viewmodel {
      * with the halo at 1.6x and the segmented ring at 3.2x, both scaled off the
      * same number so the reticle never changes shape.
      */
-    const coreR = s * lerp(0.00385, 0.00655, ads);
+    const isScope = optic.kind === 'scope';
+    const coreR = s * (isScope ? lerp(0.0022, 0.0035, ads) : lerp(0.00385, 0.00655, ads));
     this.dotCore.scale.setScalar(coreR);
     this.dotRim.scale.setScalar(coreR);
     this.dotHalo.scale.setScalar(coreR);
     this.dotRing.scale.setScalar(coreR);
+    this.scopeCross.scale.setScalar(coreR);
+
+    this.dotRim.visible = !isScope;
+    this.dotHalo.visible = !isScope;
+    this.dotRing.visible = !isScope;
+    this.scopeCross.visible = isScope;
+
     this.dotCore.material.opacity = alpha;
     this.dotRim.material.opacity = alpha * 0.8;
     this.dotRing.material.opacity = alpha;
+    this.scopeCross.material.opacity = alpha * 0.92;
     // The halo is a bloom seed, not a glow: 6% at 1.6x the core radius adds ~1 px
     // of soft falloff and nothing else.
     this.dotHalo.material.opacity = alpha * 0.06;

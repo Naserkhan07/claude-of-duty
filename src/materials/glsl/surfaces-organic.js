@@ -273,6 +273,7 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
   float bestH = 0.0;
   float bestVein = 0.0;
 
+  float spots = owFbm01(p * 22.0, P * 22.0, 3, 0.5);
   for (int y = -1; y <= 1; y++){
     for (int x = -1; x <= 1; x++){
       vec2 g = vec2(float(x), float(y));
@@ -303,7 +304,6 @@ void owSurface(vec2 uv, out vec3 alb, out float h, out float rough, out float me
           vec3 lc = mix(cYoung, cOld, r2.z);
           lc = mix(lc, cDry, smoothstep(0.55, 1.0, r2.w) * 0.8);
           // blotches and mildew spots
-          float spots = owFbm01(p * 22.0, P * 22.0, 3, 0.5);
           lc *= 0.85 + 0.30 * spots;
           lc = mix(lc, cDry * 0.7, smoothstep(0.78, 0.95, spots) * 0.5);
           lc = mix(lc, lc * 1.35, vein * 0.5);

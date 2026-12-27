@@ -155,9 +155,8 @@ export class RenderSystem {
     renderer.info.autoReset = false;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.NoToneMapping; // we tonemap in the composite
-    renderer.shadowMap.enabled = true; // for spot/point lights owned by others
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.shadowMap.autoUpdate = true;
+    renderer.shadowMap.enabled = false;
+    renderer.shadowMap.autoUpdate = false;
     renderer.setClearColor(0x000000, 1);
     this.renderer = renderer;
 
@@ -184,7 +183,9 @@ export class RenderSystem {
     );
 
     // ---- subsystems of the pipeline --------------------------------------
+    const shadowsEnabled = q.shadows === true;
     this.csm = new CascadedShadowMaps(renderer, {
+      enabled: shadowsEnabled,
       cascades: q.cascades,
       mapSize: q.shadowMapSize,
       maxDistance: q.shadowDistance,
@@ -192,37 +193,36 @@ export class RenderSystem {
     this.patcher = new MaterialPatcher(this.csm.uniforms, {
       cascades: this.csm.cascades,
       quality: this.qLevel,
+      shadows: shadowsEnabled,
     });
 
     this.gbuffer = new GBuffer();
     this.gtao = q.gtao ? new Gtao() : null;
-    this.contact = this.qLevel >= 1 ? new ContactShadows() : null;
+    this.contact = null; // shadows disabled completely
     this.ssr = q.ssr ? new Ssr() : null;
     this.taa = q.taa ? new Taa() : null;
     this.motionBlur = q.motionBlur ? new MotionBlur() : null;
-    // ADS depth of field. Cheap (half-res gather, 32 taps) and only ever runs
-    // while the sights are actually up, so it costs nothing in hipfire.
-    this.dof = this.qLevel >= 1 ? new DepthOfField() : null;
-    this.bloom = q.bloom ? new Bloom(this.qLevel >= 2 ? 6 : 5) : null;
+    // ADS depth of field.
+    this.dof = q.dof ? new DepthOfField() : null;
+    this.bloom = q.bloom ? new Bloom(this.qLevel >= 2 ? 6 : 4) : null;
     this.exposure = new AutoExposure();
-    // Headroom for a physically-scaled sky (sunlit scenes reach ~5000 cd/m2).
-    // The lower limit is the night exposure lock: a moonlit street meters at
-    // EV100 -5.2, and letting the meter chase that turns night into an overcast
-    // afternoon. Daylight shots meter between -1 and -2.1, so this only ever
-    // binds after dark.
+    this._exposureTex = this.exposure.texture;
     this.exposure.setLimits(-4.3, 20);
     this.lut = createGradeLut('default');
     this.composite = createComposite(this.lut);
     this.viewComposite = createViewComposite();
-    this.fxaa = q.taa ? null : createFxaa();
-    // MSAA on the viewmodel target only. It is the one buffer whose geometric
-    // edges no longer get a temporal filter, and 4x on a single small pass is
-    // far cheaper than any spatial substitute at the same quality.
-    this._viewSamples = this.qLevel >= 2 ? 4 : this.qLevel >= 1 ? 2 : 0;
+    this.fxaa = !q.taa && q.fxaa !== false ? createFxaa() : null;
+    this._viewSamples = q.viewSamples ?? (this.qLevel >= 2 ? 4 : 0);
 
-    // Always on: depthTexture/velocityTexture are part of the public contract
-    // (soft particles, SSR, motion blur) even when our own effects are off.
-    this.needsPrepass = true;
+    // Only run the expensive full-scene G-buffer prepass when an active effect reads it.
+    this.needsPrepass = !!(
+      this.gtao ||
+      this.contact ||
+      this.ssr ||
+      this.taa ||
+      this.motionBlur ||
+      this.dof
+    );
 
     this.hdrRt = null;
     this.viewRt = null;
@@ -296,14 +296,24 @@ export class RenderSystem {
     // in there; remember how many children that is.
     this._viewRigChildren = ctx.viewScene.children.length;
 
-    const env = buildFallbackEnvironment(renderer, this._dirFromLight(this.sun, this.sunDir));
-    this.envTarget = env.target;
-    this.envEquirect = env.equirect;
-    this.envMap = this.envTarget.texture;
-    if (!ctx.scene.environment) ctx.scene.environment = this.envMap;
-    if (!ctx.scene.background) ctx.scene.background = this.envEquirect;
-    ctx.viewScene.environment = ctx.scene.environment;
-    this._assignedViewEnv = ctx.scene.environment;
+    if (q.fastIbl) {
+      this.envTarget = null;
+      this.envEquirect = null;
+      this.envMap = null;
+      ctx.scene.environment = null;
+      ctx.viewScene.environment = null;
+      this._assignedViewEnv = null;
+      if (!ctx.scene.background) ctx.scene.background = new THREE.Color(0x9ab8d8);
+    } else {
+      const env = buildFallbackEnvironment(renderer, this._dirFromLight(this.sun, this.sunDir));
+      this.envTarget = env.target;
+      this.envEquirect = env.equirect;
+      this.envMap = this.envTarget.texture;
+      if (!ctx.scene.environment) ctx.scene.environment = this.envMap;
+      if (!ctx.scene.background) ctx.scene.background = this.envEquirect;
+      ctx.viewScene.environment = ctx.scene.environment;
+      this._assignedViewEnv = ctx.scene.environment;
+    }
 
     // ---- bookkeeping ------------------------------------------------------
     this.passes = [];
@@ -478,7 +488,7 @@ export class RenderSystem {
     this.resize(w, h, ctx);
 
     console.info(
-      `[render] WebGL2 · ${cfg.quality} · ${this.csm.cascades}x${this.csm.mapSize} CSM · ` +
+      `[render] WebGL2 · ${cfg.quality} · shadows:${this.csm.enabled ? 'on' : 'off'} · ` +
         `taa:${!!this.taa} gtao:${!!this.gtao} ssr:${!!this.ssr} mb:${!!this.motionBlur}`
     );
   }
@@ -527,6 +537,12 @@ export class RenderSystem {
 
   /** Let the sky subsystem hand us its PMREM. */
   setEnvMap(texture) {
+    if (this.q?.fastIbl) {
+      this.ctx.scene.environment = null;
+      this.ctx.viewScene.environment = null;
+      this.envMap = null;
+      return;
+    }
     this.ctx.scene.environment = texture;
     this.ctx.viewScene.environment = texture;
     this.envMap = texture;
@@ -555,7 +571,7 @@ export class RenderSystem {
    * pre-patching a pure reordering of *when* the identical set is patched.
    */
   _patchLikeFrame(root, isViewScene) {
-    root.traverseVisible((o) => {
+    const walk = (o) => {
       if (isViewScene) {
         if (o.isMesh !== true) return;
       } else if (
@@ -569,7 +585,10 @@ export class RenderSystem {
       const m = o.material;
       if (Array.isArray(m)) for (let i = 0; i < m.length; i++) this.patcher.patch(m[i]);
       else if (m) this.patcher.patch(m);
-    });
+    };
+    // Walk ALL viewmodel weapons (even holstered ones) so swapping weapons never triggers a mid-game compile.
+    if (isViewScene) root.traverse(walk);
+    else root.traverseVisible(walk);
   }
 
   setExposureBias(ev) {
@@ -624,29 +643,100 @@ export class RenderSystem {
     if (!renderer || !ctx) return { ok: false, reason: 'not initialised' };
     const programsBefore = renderer.info.programs?.length ?? 0;
     const prevTarget = renderer.getRenderTarget();
+    let tCompileSc = 0, tCompileVw = 0, tWarm = 0;
 
     try {
-      // 1. Patch first, ALWAYS. A program compiled off an unpatched material is
-      //    thrown away by the first frame that walks the scene (see the
-      //    renderer.compile wrapper in init) — pure waste of the boot budget.
+      // Walk ALL world renderables (skip collision proxies) & ALL viewmodel weapons
+      // (even holstered ones) so neither turning the camera nor swapping weapons
+      // ever compiles a shader mid-game.
+      const worldSys = ctx.peek('world');
+      const lodGroups = worldSys?.A?.lodGroups ?? [];
+      for (let i = 0; i < lodGroups.length; i++) {
+        const m = lodGroups[i].material;
+        if (Array.isArray(m)) for (let j = 0; j < m.length; j++) this.patcher.patch(m[j]);
+        else if (m) this.patcher.patch(m);
+      }
       this._patchLikeFrame(ctx.scene, false);
       this._patchLikeFrame(ctx.viewScene, true);
 
-      // 2. Forward lit programs. compileAsync uses KHR_parallel_shader_compile
-      //    where the driver has it, so this does not block the main thread.
+      // Settle directional sun, point-light culling, room uniforms and view rig
+      // BEFORE compiling shaders so NUM_POINT_LIGHTS & lighting keys match frame 0.
+      this._collect(ctx.scene);
+      this._syncSun(ctx.camera);
+      this._camPos.setFromMatrixPosition(ctx.camera.matrixWorld);
+      this._cullLights(this._camPos);
+      worldSys?.lateUpdate?.(0, ctx);
+      this._updateRooms();
+      this._updateBounceFill();
+      this._updateViewRig(ctx.viewCamera);
+
+      // 2. Forward lit programs. Bind the HDR render targets so Three.js compiles
+      //    the srgb-linear / NoToneMapping variants actually used by render()
+      //    (instead of unused sRGB canvas variants), and force all meshes visible
+      //    & unculled temporarily so behind-camera geometry compiles up front.
+      const hiddenView = [];
+      ctx.viewScene.traverse((o) => {
+        if (!o.visible && /^weapon-/.test(o.name)) {
+          hiddenView.push(o);
+          o.visible = true;
+        }
+      });
+      const hiddenLod = [];
+      for (let i = 0; i < lodGroups.length; i++) {
+        if (!lodGroups[i].visible) {
+          hiddenLod.push(lodGroups[i]);
+          lodGroups[i].visible = true;
+        }
+      }
+      const culledMeshes = [];
+      const saveCull = (o) => {
+        if (o.frustumCulled) {
+          culledMeshes.push(o);
+          o.frustumCulled = false;
+        }
+      };
+      ctx.scene.traverse(saveCull);
+      ctx.viewScene.traverse(saveCull);
+
+      const sceneRt = this.hdrRt ?? prevTarget;
+      const viewRt = this.viewRt ?? this.hdrRt ?? prevTarget;
+      const warmRt = hdrTarget(16, 16, { depthBuffer: true, name: 'warm-draw' });
       try {
+        let wt = performance.now();
+        renderer.setRenderTarget(sceneRt);
         await renderer.compileAsync(ctx.scene, ctx.camera);
+        tCompileSc = performance.now() - wt;
+        wt = performance.now();
+        renderer.setRenderTarget(viewRt);
         await renderer.compileAsync(ctx.viewScene, ctx.viewCamera);
+        tCompileVw = performance.now() - wt;
+        // Perform one tiny 16x16 warmup draw while all scene/lod/weapon meshes are
+        // unculled so VBOs, IBOs, texture mipmaps and D3D11 PSOs upload at boot
+        // rather than stalling for 500-860ms on the first camera turn.
+        wt = performance.now();
+        renderer.setRenderTarget(warmRt);
+        renderer.clear(true, true, false);
+        renderer.render(ctx.scene, ctx.camera);
+        renderer.clear(true, true, false);
+        renderer.render(ctx.viewScene, ctx.viewCamera);
+        tWarm = performance.now() - wt;
       } catch {
+        renderer.setRenderTarget(sceneRt);
         renderer.compile(ctx.scene, ctx.camera);
+        renderer.setRenderTarget(viewRt);
         renderer.compile(ctx.viewScene, ctx.viewCamera);
+      } finally {
+        warmRt.dispose();
+        for (const o of hiddenView) o.visible = false;
+        for (const o of hiddenLod) o.visible = false;
+        for (const o of culledMeshes) o.frustumCulled = true;
       }
 
       // 3. Depth-only variants. There is no compile-time API for an override
       //    material, so the only way to reach them is to actually run the two
       //    depth passes once — which is cheap, writes only to buffers the next
       //    frame clears, and advances nothing.
-      if (shadow) {
+      if (shadow && this.csm.enabled) {
         const camera = ctx.camera;
         camera.updateMatrixWorld();
         this._collect(ctx.scene);
@@ -691,12 +781,23 @@ export class RenderSystem {
         this._ambLevel = sunSave.ambLevel;
       }
 
-      // 4. The post chain. A pass's program does not depend on the size of what
-      //    it is drawn into, so a 4x4 scratch target compiles it for free.
+      // 4. The post chain. Parallel-compile all pass programs across CPU threads
+      //    first, then run one 4x4 blit so targets match.
       if (post) {
         const scratch = hdrTarget(4, 4, { name: 'prewarm-scratch' });
         const mats = [];
         this._collectPassMaterials(mats);
+        if (mats.length > 0 && renderer.compileAsync) {
+          const pSc = new THREE.Scene();
+          const pCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+          const quad = new THREE.PlaneGeometry(2, 2);
+          for (const m of mats) pSc.add(new THREE.Mesh(quad, m));
+          try {
+            renderer.setRenderTarget(scratch);
+            await renderer.compileAsync(pSc, pCam);
+          } catch { /* fall through to serial blit */ }
+          quad.dispose();
+        }
         for (const m of mats) {
           try {
             blit(renderer, m, scratch);
@@ -720,6 +821,7 @@ export class RenderSystem {
       programsAfter,
       compiled: programsAfter - programsBefore,
       parallel: !!renderer.getContext().getExtension('KHR_parallel_shader_compile'),
+      steps: { compileSc: Math.round(tCompileSc), compileVw: Math.round(tCompileVw), warmDraw: Math.round(tWarm) },
     };
   }
 
@@ -761,6 +863,7 @@ export class RenderSystem {
     add(this.exposure.logPass);
     add(this.exposure.reducePass);
     add(this.exposure.adaptPass);
+    for (const p of this.passes) if (p?.material) out.push(p.material);
     return out;
   }
 
@@ -845,7 +948,7 @@ export class RenderSystem {
     const s = this.settings;
     const cu = this.composite.uniforms;
     cu.uLens.value.set(s.chromatic, s.vignette, s.grain, 0);
-    cu.uGrade.value.set(s.bloomStrength, s.lutStrength, this.taa ? s.sharpen : 0, this.lut.size);
+    cu.uGrade.value.set(s.bloomStrength, s.lutStrength, s.sharpen, this.lut.size);
     this.csm.setStrength(s.shadowStrength);
     if (this.bloom) {
       this.bloom.threshold = s.bloomThreshold;
@@ -866,7 +969,8 @@ export class RenderSystem {
   // ==========================================================================
 
   resize(w, h, ctx) {
-    const pr = Math.min(globalThis.devicePixelRatio || 1, 1.5);
+    const maxPr = this.q.maxPixelRatio ?? (this.qLevel >= 2 ? 1.5 : 1.0);
+    const pr = Math.min(globalThis.devicePixelRatio || 1, maxPr);
     this.renderer.setPixelRatio(pr);
     this.renderer.setSize(w, h, false);
 
@@ -909,7 +1013,16 @@ export class RenderSystem {
       stencilBuffer: false,
     });
 
-    this.gbuffer.setSize(rw, rh);
+    if (this.needsPrepass) {
+      this.gbuffer.setSize(rw, rh);
+      this.depthTexture = this.gbuffer.depthTexture;
+      this.velocityTexture = this.gbuffer.velocityTexture;
+      this.normalTexture = this.gbuffer.normalTexture;
+    } else {
+      this.depthTexture = null;
+      this.velocityTexture = null;
+      this.normalTexture = null;
+    }
     this.gtao?.setSize(rw, rh);
     this.contact?.setSize(rw, rh);
     this.ssr?.setSize(rw, rh);
@@ -923,10 +1036,6 @@ export class RenderSystem {
     this.composite.uniforms.uTexel.value.set(1 / rw, 1 / rh);
     this.composite.uniforms.uResolution.value.set(rw, rh);
     if (this.fxaa) this.fxaa.uniforms.uTexel.value.set(1 / rw, 1 / rh);
-
-    this.depthTexture = this.gbuffer.depthTexture;
-    this.velocityTexture = this.gbuffer.velocityTexture;
-    this.normalTexture = this.gbuffer.normalTexture;
 
     for (const p of this.passes) p.resize?.(rw, rh);
     this.taa?.reset();
@@ -1149,6 +1258,7 @@ export class RenderSystem {
     // ratio does not invert at golden hour (see SkySystem.indirectScale).
     u.owIndirect.value.x = s.iblDiffuse * (sky?.indirectScale ?? 1);
     u.owIndirect.value.y = s.interiorIndirect;
+    u.owIndirect.value.w = this.q?.fastIbl ? 0.88 : 0;
     this._skyExposureBias = sky?.exposureBias ?? 0;
   }
 
@@ -1239,30 +1349,43 @@ export class RenderSystem {
 
   _cullLights(camPos) {
     const s = this.settings;
+    // Keep FX flash lights (range > PRACTICAL_RANGE) always visible so their
+    // shader light slot count never fluctuates; cap practical world lights cleanly.
+    const maxLights = this.q.maxPointLights ?? 10;
+    const fxSlots = maxLights <= 6 ? 2 : 4;
+    const maxPractical = Math.max(0, maxLights - fxSlots);
+    let practicalCount = 0;
     for (let i = 0; i < this.lights.length; i++) {
       const e = this.lights[i];
-      // If the owner animated the intensity since we last wrote it, adopt the
-      // new value as the base rather than fighting them (flickering lamps).
       if (e.applied !== undefined && e.light.intensity !== e.applied) {
         e.baseIntensity = e.light.intensity;
       }
       const d = e.light.position.distanceTo(camPos);
       const fade = 1 - THREE.MathUtils.smoothstep(d, e.range * 0.75, e.range * 1.15);
-      // Practicals are held against the sun by the renderer, because the
-      // renderer is what owns the key:fill ratio. A "practical" here is a light
-      // that asked to be distance-culled inside a room-or-street radius; the FX
-      // flash pool deliberately registers at 90 m so the fade never bites it,
-      // and a muzzle flash must not be dimmed by a room-lighting control.
-      const gain = e.range <= PRACTICAL_RANGE ? s.practicalGain : 1;
+      const isPractical = e.range <= PRACTICAL_RANGE;
+      const gain = isPractical ? s.practicalGain : 1;
       e.applied = e.baseIntensity * fade * gain;
       e.light.intensity = e.applied;
-      e.light.visible = fade > 0.002;
+      if (e.light.isPointLight === true && !isPractical) {
+        e.light.visible = true;
+      } else {
+        let vis = fade > 0.002;
+        if (vis && e.light.isPointLight === true && isPractical) {
+          if (practicalCount < maxPractical) practicalCount++;
+          else vis = false;
+        }
+        e.light.visible = vis;
+      }
     }
   }
 
   // ==========================================================================
   //  the frame
   // ==========================================================================
+
+  setLobbyStage(stage) {
+    this._lobbyStage = stage ?? null;
+  }
 
   render(ctx) {
     const renderer = this.renderer;
@@ -1271,10 +1394,35 @@ export class RenderSystem {
     this.frame++;
     renderer.info.reset();
 
+    if (this._lobbyStage?.active) {
+      if (this._lobbyStage.skipEngineRender) return;
+      const stage = this._lobbyStage;
+      const w = renderer.domElement.width;
+      const h = renderer.domElement.height;
+      if (w > 0 && h > 0) {
+        const aspect = w / h;
+        if (Math.abs(stage.camera.aspect - aspect) > 1e-3) {
+          stage.camera.aspect = aspect;
+          stage.camera.updateProjectionMatrix();
+        }
+      }
+      stage.update(dt, ctx.time.raw);
+      const prevTm = renderer.toneMapping;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.setRenderTarget(null);
+      renderer.setClearColor(0x0a1e3e, 1);
+      renderer.clear(true, true, false);
+      renderer.render(stage.scene, stage.camera);
+      renderer.toneMapping = prevTm;
+      return;
+    }
+
     camera.updateMatrixWorld();
     viewCamera.updateMatrixWorld();
 
-    this._collect(scene);
+    if (this.frame <= 5 || this.csm.enabled || this.needsPrepass || this.probeActive || (this.frame & 15) === 0) {
+      this._collect(scene);
+    }
     this._ensureProbe(ctx);
     this._syncSun(camera);
     this._updateRooms();
@@ -1284,20 +1432,25 @@ export class RenderSystem {
     this._cullLights(this._camPos);
     this._adsT = this._readAds();
 
-    if (ctx.scene.environment !== this.envMap) {
-      // somebody installed a better environment — adopt it everywhere
-      this.envMap = ctx.scene.environment;
-    }
-    // Mirror the world environment onto the viewmodel scene so the weapon is
-    // lit by the same IBL, but never stomp an environment the weapons
-    // subsystem chose for itself.
-    if (
-      ctx.viewScene.environment !== ctx.scene.environment &&
-      (ctx.viewScene.environment === null ||
-        ctx.viewScene.environment === this._assignedViewEnv)
-    ) {
-      ctx.viewScene.environment = ctx.scene.environment;
-      this._assignedViewEnv = ctx.scene.environment;
+    if (this.q?.fastIbl) {
+      if (ctx.scene.environment !== null) ctx.scene.environment = null;
+      if (ctx.viewScene.environment !== null) ctx.viewScene.environment = null;
+    } else {
+      if (ctx.scene.environment !== this.envMap) {
+        // somebody installed a better environment — adopt it everywhere
+        this.envMap = ctx.scene.environment;
+      }
+      // Mirror the world environment onto the viewmodel scene so the weapon is
+      // lit by the same IBL, but never stomp an environment the weapons
+      // subsystem chose for itself.
+      if (
+        ctx.viewScene.environment !== ctx.scene.environment &&
+        (ctx.viewScene.environment === null ||
+          ctx.viewScene.environment === this._assignedViewEnv)
+      ) {
+        ctx.viewScene.environment = ctx.scene.environment;
+        this._assignedViewEnv = ctx.scene.environment;
+      }
     }
 
     // ---- unjittered matrices for velocity + reprojection ------------------
@@ -1408,7 +1561,9 @@ export class RenderSystem {
       // world position is the camera's, so standing in a shop would drop the
       // weapon's whole indirect term at once. The gun has its own rig; skip it.
       const roomN = this.patcher.uniforms.owIndirect.value.z;
+      const indW = this.patcher.uniforms.owIndirect.value.w;
       this.patcher.uniforms.owIndirect.value.z = 0;
+      if (this.q?.fastIbl) this.patcher.uniforms.owIndirect.value.w = 0.42;
 
       // Still walked every frame — that is where new weapon/hand materials get
       // the shadow/AO/fill injection. It just no longer feeds the gbuffer.
@@ -1427,6 +1582,7 @@ export class RenderSystem {
       uSky.copy(this._fillSkySave);
       uGnd.copy(this._fillGroundSave);
       this.patcher.uniforms.owIndirect.value.z = roomN;
+      this.patcher.uniforms.owIndirect.value.w = indW;
     }
 
     if (this.taa) this._removeJitter(camera);
@@ -1487,22 +1643,21 @@ export class RenderSystem {
       this._pingIndex ^= 1;
     }
 
-    // ---- 15. metering -----------------------------------------------------
+    // ---- 15. metering (update every 4th frame unless deterministic) ---------
     const s = this.settings;
-    const exposureTex = this.exposure.update(
-      renderer,
-      color,
-      this.screenSize.width,
-      this.screenSize.height,
-      s.autoExposure ? dt : 1e3,
-      // The sky publishes a metering compensation for the current sun elevation:
-      // a street canyon under a four-degree sun is entirely in shade, and a meter
-      // weighted onto that geometry opens up two stops and flattens the sky it is
-      // lit by. See SkySystem.exposureBias.
-      s.exposureBias + this._skyExposureBias,
-      s.exposureKey,
-      this.needsPrepass ? this.depthTexture : null
-    );
+    if (this._firstFrame || this.frame % 4 === 0 || this.ctx.config.deterministic) {
+      this._exposureTex = this.exposure.update(
+        renderer,
+        color,
+        this.screenSize.width,
+        this.screenSize.height,
+        s.autoExposure ? (this._firstFrame ? dt : dt * 4) : 1e3,
+        s.exposureBias + this._skyExposureBias,
+        s.exposureKey,
+        this.needsPrepass ? this.depthTexture : null
+      );
+    }
+    const exposureTex = this._exposureTex;
     this.exposureTexture = exposureTex;
 
     // ---- 16. bloom --------------------------------------------------------
@@ -1523,7 +1678,7 @@ export class RenderSystem {
     cu.tBloom.value = bloomTex ?? color;
     cu.tExposure.value = exposureTex;
     cu.uGrade.value.x = bloomTex ? s.bloomStrength : 0;
-    cu.uGrade.value.z = this.taa ? s.sharpen : 0;
+    cu.uGrade.value.z = this.taa ? s.sharpen : 0.16;
     // Vignette closes in with the sight picture.
     cu.uLens.value.y = s.vignette + (s.adsVignette - s.vignette) * this._adsT;
     cu.uLens.value.w = ctx.time.elapsed;
@@ -1540,12 +1695,12 @@ export class RenderSystem {
     }
 
     // ---- bookkeeping ------------------------------------------------------
-    // Only world objects are in the gbuffer now, so only their transforms need
-    // remembering for next frame's velocity.
-    gb.beginRecord();
-    gb.recordMatrices(this._draw, this._nDraw);
-    gb.endRecord();
-    this._prevVP.copy(this._currVP);
+    if (this.needsPrepass) {
+      gb.beginRecord();
+      gb.recordMatrices(this._draw, this._nDraw);
+      gb.endRecord();
+      this._prevVP.copy(this._currVP);
+    }
     this._firstFrame = false;
     renderer.setRenderTarget(null);
 

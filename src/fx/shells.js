@@ -130,7 +130,8 @@ export class ShellSystem {
     slot.quat.setFromEuler(this._e);
 
     const physics = fx.physics;
-    if (physics?.addRigidBody) {
+    const nearCam = !fx._camPos || position.distanceToSquared(fx._camPos) < 196;
+    if (physics?.addRigidBody && nearCam) {
       slot.proxy.position.copy(slot.pos);
       slot.proxy.quaternion.copy(slot.quat);
       slot.body = physics.addRigidBody({
