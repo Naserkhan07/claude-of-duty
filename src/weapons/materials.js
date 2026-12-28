@@ -59,13 +59,31 @@ const c = (r, g, b) => new THREE.Color(r, g, b);
  */
 export const ENV_OCCLUSION = 0.38;
 
+const chan = (hex) => [1, 3, 5].map((i) => (parseInt(hex.slice(i, i + 2), 16) / 255) ** 1.6);
+const skin = (id, name, pattern, colours, rough, metal, pulse) => ({ id, name, alu: chan(colours[0]), fine: chan(colours[1] ?? colours[0]).map((v) => v * 0.6), rough, metalWear: 0.8, gun: { pattern, colours, rough, metal }, ...(pulse ? { pulse } : {}) });
 export const WEAPON_SKINS = {
   default: { id: 'default', name: 'ANODIZED SLATE', alu: [0.36, 0.38, 0.43], fine: [0.18, 0.19, 0.22], rough: 0.58, metalWear: 0.85 },
-  gold_ops: { id: 'gold_ops', name: 'ROYAL GOLD', alu: [0.95, 0.72, 0.24], fine: [0.68, 0.52, 0.18], rough: 0.34, metalWear: 0.95 },
-  crimson_carbon: { id: 'crimson_carbon', name: 'CRIMSON CARBON', alu: [0.62, 0.14, 0.16], fine: [0.18, 0.12, 0.14], rough: 0.44, metalWear: 0.8 },
-  arctic_digital: { id: 'arctic_digital', name: 'ARCTIC FROST', alu: [0.68, 0.74, 0.82], fine: [0.42, 0.48, 0.56], rough: 0.52, metalWear: 0.75 },
-  emerald_viper: { id: 'emerald_viper', name: 'EMERALD VIPER', alu: [0.22, 0.56, 0.34], fine: [0.15, 0.32, 0.22], rough: 0.46, metalWear: 0.85 },
-  obsidian_chrome: { id: 'obsidian_chrome', name: 'OBSIDIAN CHROME', alu: [0.22, 0.24, 0.28], fine: [0.52, 0.55, 0.62], rough: 0.28, metalWear: 1.0 },
+  gold_ops: { id: 'gold_ops', name: 'ROYAL GOLD', alu: [0.95, 0.72, 0.24], fine: [0.68, 0.52, 0.18], rough: 0.34, metalWear: 0.95, gun: { pattern: 0, colours: ['#d9a02e'], rough: 0.28, metal: 0.9 } },
+  crimson_carbon: { id: 'crimson_carbon', name: 'CRIMSON CARBON', alu: [0.62, 0.14, 0.16], fine: [0.18, 0.12, 0.14], rough: 0.44, metalWear: 0.8, gun: { pattern: 2, colours: ['#7d1016', '#1a1214', '#a3222a'], rough: 0.4, metal: 0.3 } },
+  arctic_digital: { id: 'arctic_digital', name: 'ARCTIC FROST', alu: [0.68, 0.74, 0.82], fine: [0.42, 0.48, 0.56], rough: 0.52, metalWear: 0.75, gun: { pattern: 2, colours: ['#b9c4cf', '#7f8d9c', '#eef3f6'], rough: 0.5, metal: 0.1 } },
+  emerald_viper: { id: 'emerald_viper', name: 'EMERALD VIPER', alu: [0.22, 0.56, 0.34], fine: [0.15, 0.32, 0.22], rough: 0.46, metalWear: 0.85, gun: { pattern: 1, colours: ['#1d5a34', '#0e2a1a', '#7fae3c'], rough: 0.4, metal: 0.2 } },
+  obsidian_chrome: { id: 'obsidian_chrome', name: 'OBSIDIAN CHROME', alu: [0.22, 0.24, 0.28], fine: [0.52, 0.55, 0.62], rough: 0.28, metalWear: 1.0, gun: { pattern: 0, colours: ['#6b7078'], rough: 0.16, metal: 1 } },
+  sandstorm: { id: 'sandstorm', name: 'SANDSTORM', alu: [0.72, 0.55, 0.34], fine: [0.4, 0.31, 0.2], rough: 0.7, metalWear: 0.7, gun: { pattern: 1, colours: ['#a98553', '#6f5433', '#cdb186'], rough: 0.7, metal: 0.05 } },
+  midnight_violet: { id: 'midnight_violet', name: 'MIDNIGHT VIOLET', alu: [0.36, 0.16, 0.66], fine: [0.14, 0.1, 0.24], rough: 0.36, metalWear: 0.85, gun: { pattern: 1, colours: ['#4a1f8f', '#160c2c', '#7f49d6'], rough: 0.34, metal: 0.3 } },
+  ivory: { id: 'ivory', name: 'IVORY GUARD', alu: [1.05, 0.98, 0.84], fine: [0.5, 0.42, 0.28], rough: 0.4, metalWear: 0.6, gun: { pattern: 0, colours: ['#e6dcc4'], rough: 0.4, metal: 0.05 } },
+  violet_haze: { id: 'violet_haze', name: 'VIOLET HAZE', alu: [0.62, 0.2, 0.72], fine: [0.3, 0.12, 0.4], rough: 0.3, metalWear: 0.8, gun: { pattern: 1, colours: ['#7a2bd0', '#f04bb4', '#ffd0f2'], rough: 0.26, metal: 0.25 } },
+  copperhead: skin('copperhead', 'COPPERHEAD', 1, ['#b4622d', '#5c2a14', '#e8a26a'], 0.32, 0.9),
+  toxic: skin('toxic', 'TOXIC', 2, ['#7fc41b', '#1c2a10', '#d0f55a'], 0.45, 0.1),
+  black_ice: skin('black_ice', 'BLACK ICE', 1, ['#0d1a2a', '#04070c', '#58a8e0'], 0.16, 0.5),
+  sunset: skin('sunset', 'SUNSET', 1, ['#e0562b', '#5a1436', '#ffc46a'], 0.35, 0.3),
+  aurora: skin('aurora', 'AURORA', 1, ['#18a583', '#0c1f3a', '#9dffdb'], 0.3, 0.4, [0.35, 0.3, 1.0]),
+  field_drab: skin('field_drab', 'FIELD DRAB', 0, ['#5a5f3c'], 0.7, 0.05),
+  city_grid: skin('city_grid', 'CITY GRID', 2, ['#7d8388', '#3a3f44', '#b5babd'], 0.6, 0.05),
+  dust_stripe: skin('dust_stripe', 'DUST STRIPE', 1, ['#b59b6b', '#7a5f3b', '#dcc79a'], 0.65, 0.05),
+  full_gold: skin('full_gold', 'POLISHED GOLD', 0, ['#eab53c'], 0.16, 1),
+  dark_current: skin('dark_current', 'DARK CURRENT', 1, ['#2a1140', '#07060d', '#b05cff'], 0.2, 0.6, [0.1, 0.5, 1.0]),
+  // `pulse`: the colour runs between `alu` and this, forever
+  plasma: { id: 'plasma', name: 'PLASMA PULSE', alu: [0.1, 0.75, 1.0], fine: [0.1, 0.16, 0.3], rough: 0.3, metalWear: 0.8, pulse: [1.0, 0.15, 0.75], gun: { pattern: 1, colours: ['#0f86c9', '#101830', '#ff35b8'], rough: 0.28, metal: 0.3 } },
 };
 
 /**
@@ -840,8 +858,12 @@ export class WeaponMaterials {
 
   /** @returns {THREE.Material} */
   get(key) {
+    if (key === 'gun:hard') return this.guns.hard;
+    if (key === 'gun:paint') return this.guns.painted;
+    if (key.startsWith('gun:')) return this.guns.material(+key.slice(4), true);
     if (key === 'cavity') return this.cavity();
     if (key === 'optic_tube') return this.opticTube();
+    if (key === 'alu_fine' || key === 'alu' || key === 'rubber') return this.housing(key);
     if (key === 'glass') return this.glass();
     if (key === 'lens_ring') return this.lensRing();
     if (key === 'lens_vig') return this.lensVignette();
@@ -880,6 +902,22 @@ export class WeaponMaterials {
       metalness: metal ? 1 : 0,
     });
     this._fallbacks.set(key, m);
+    this.owned.push(m);
+    return m;
+  }
+
+  /**
+   * Sight housings and their rubber ends, in the same family as the hand-modelled
+   * parts (tools/blender/gunlib.py `coat`, `poly`). The baked anodising above was
+   * balanced against a sun with shadows; without them it goes to a black hole.
+   */
+  housing(key) {
+    let m = this.cache.get(`housing:${key}`);
+    if (m) return m;
+    const soft = key === 'rubber';
+    m = new THREE.MeshPhysicalMaterial({ color: soft ? 0x232425 : 0x34363a, roughness: soft ? 0.85 : 0.5, metalness: soft ? 0 : 0.35, specularIntensity: soft ? 0.25 : 0.6 });
+    m.name = `ow-housing-${key}`;
+    this.cache.set(`housing:${key}`, m);
     this.owned.push(m);
     return m;
   }
@@ -1161,10 +1199,19 @@ export class WeaponMaterials {
   }
 
   /** Live-swap weapon finish / Store skin cleanly without recompiling shaders. */
+  /** Animated finishes. Costs nothing for the still ones. */
+  updateSkin(t) {
+    const sk = WEAPON_SKINS[this.activeSkin];
+    const tint = sk?.pulse && this.cache.get('alu')?.userData?.owParams?.uTint?.value;
+    if (!tint) return;
+    const k = 0.5 + 0.5 * Math.sin(t * 1.8);
+    tint.setRGB(sk.alu[0] + (sk.pulse[0] - sk.alu[0]) * k, sk.alu[1] + (sk.pulse[1] - sk.alu[1]) * k, sk.alu[2] + (sk.pulse[2] - sk.alu[2]) * k);
+  }
+
   applySkin(skinId = 'default') {
     const sk = WEAPON_SKINS[skinId] ?? WEAPON_SKINS.default;
     const setTint = (key, rgb) => {
-      const m = this.cache.get(`m:${key}`);
+      const m = this.cache.get(key) ?? this.cache.get(`m:${key}`);
       if (!m) return;
       const ow = m.userData?.owParams;
       if (ow?.uTint?.value?.setRGB) ow.uTint.value.setRGB(rgb[0], rgb[1], rgb[2]);
@@ -1172,8 +1219,9 @@ export class WeaponMaterials {
     };
     setTint('alu', sk.alu);
     setTint('alu_fine', sk.fine);
-    const aluMat = this.cache.get('m:alu');
+    const aluMat = this.cache.get('alu');
     if (aluMat) aluMat.roughness = sk.rough;
+    this.guns?.setSkin(sk);
     this.activeSkin = sk.id;
     return sk;
   }

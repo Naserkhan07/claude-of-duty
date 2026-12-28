@@ -20,6 +20,10 @@ export const UNITS = {
 
 export const QUALITY_PRESETS = {
   low: {
+    mirror: null,
+    worldLod: 0.6,
+    grassReach: 3,
+    grassPerCell: 10,
     renderScale: 0.65,
     maxPixelRatio: 1.0,
     shadows: false,
@@ -46,6 +50,10 @@ export const QUALITY_PRESETS = {
     decalBudget: 48,
   },
   medium: {
+    mirror: { scale: 0.34, every: 3, reach: 90 },
+    worldLod: 0.8,
+    grassReach: 4,
+    grassPerCell: 18,
     renderScale: 1.0,
     maxPixelRatio: 1.5,
     shadows: false,
@@ -72,6 +80,7 @@ export const QUALITY_PRESETS = {
     decalBudget: 96,
   },
   high: {
+    mirror: { scale: 0.5, every: 2, reach: 150 },
     renderScale: 1.0,
     maxPixelRatio: 1.5,
     shadows: false,
@@ -98,6 +107,7 @@ export const QUALITY_PRESETS = {
     decalBudget: 256,
   },
   ultra: {
+    mirror: { scale: 0.65, every: 1, reach: 220 },
     renderScale: 1.0,
     maxPixelRatio: 1.5,
     shadows: false,

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { Arm, HAND_POSES } from './hands.js';
+import { Arm } from './hands.js';
+import { Surface } from './glove.js';
 import { buildClips, makeSampleResult } from './clips.js';
 import { triCount, mergeAll } from './geometry.js';
 import {
@@ -111,12 +112,6 @@ export class Viewmodel {
     ctx.viewScene.add(this.anchor);
 
     // ---- arms -------------------------------------------------------------
-    const handMats = {
-      glove: mats.get('glove'),
-      pad: mats.get('glove_pad'),
-      seam: mats.get('glove_seam'),
-      sleeve: mats.get('sleeve'),
-    };
     // Shoulder joints in CAMERA space: ~200 mm lateral, ~210 mm below the eye
     // and only just behind it.
     //
@@ -127,39 +122,26 @@ export class Viewmodel {
     // fills half the screen. The support hand is therefore placed on the REAR of
     // the handguard instead, which buys the reach without moving the joint into
     // shot.
-    this.armR = new Arm(1, handMats, {
+    this.armR = new Arm(1, mats.gloves, {
       scale: 1,
       shoulderX: 0.205,
       shoulderY: -0.2,
       shoulderZ: 0.06,
-      pose: 'grip',
     });
     // The shoulders stay BEHIND the eye. Blading the support shoulder forward to
     // reach the handguard was tried and measured: at z=-0.075 the 89 mm forearm
     // sleeve crosses the frame diagonally and hides the barrel and the muzzle,
     // which is precisely the failure the note above warns about. The reach is
     // bought by cheating the bones 10% long instead — see hands.js L_UPPER.
-    this.armL = new Arm(-1, handMats, {
+    this.armL = new Arm(-1, mats.gloves, {
       scale: 0.97,
       shoulderX: 0.2,
       shoulderY: -0.22,
       shoulderZ: 0.02,
-      pose: 'clamp',
     });
     this.rig.add(this.armR.root);
     this.rig.add(this.armL.root);
-    /**
-     * The arms get the SAME curvature-mask treatment the weapon does. Without
-     * this every wear/grime/AO number in `sleeve`, `glove`, `glove_pad` and
-     * `glove_seam` is dead code — see Arm.bakeSurfaceMasks. It has to happen
-     * before `_fitSupportHand` runs, because that adds contact AO into the same
-     * attribute with Math.max and would otherwise be overwritten.
-     */
-    const bakeArms = this.mats.lib?.bakeMasks?.bind(this.mats.lib) ?? null;
-    if (bakeArms) {
-      this.armR.bakeSurfaceMasks(bakeArms, shapeMasks, this.rng);
-      this.armL.bakeSurfaceMasks(bakeArms, shapeMasks, this.rng);
-    }
+    this.sleeves = mats.sleeves;
     // Body-fixed shoulders, expressed in camera space and re-based into rig
     // space every frame so the elbows do not swing when the gun moves.
     this.shoulderR = new THREE.Vector3(0.205, -0.2, 0.06);
@@ -353,7 +335,7 @@ export class Viewmodel {
       for (const [matKey, geo] of map) {
         // Curvature masks: convex chamfers wear to bright metal, creases fill
         // with grime. This is what stops the gun reading as clean plastic.
-        if (bake) {
+        if (bake && !matKey.startsWith('gun:')) {
           /**
            * Chamfered hard-surface geometry has no interior vertices on a face,
            * so a per-vertex edge mask interpolates linearly from the chamfer all
@@ -429,6 +411,7 @@ export class Viewmodel {
     if (parts.trigger && n.triggerPivot) applyNode(parts.trigger, n.triggerPivot);
     if (parts.selector && n.selectorPivot) applyNode(parts.selector, n.selectorPivot);
 
+    const hold = this._takeHold(model, group, parts);
     const entry = {
       id: model.id,
       def,
@@ -437,7 +420,7 @@ export class Viewmodel {
       parts,
       meshes,
       tris,
-      clips: buildClips(model.nodes, def),
+      clips: buildClips(model.nodes, def, hold),
       // the sight point and its axis, in weapon space
       sight: new THREE.Vector3().fromArray(model.nodes.sight),
       ironSight: new THREE.Vector3().fromArray(model.nodes.ironSight ?? model.nodes.sight),
@@ -449,8 +432,7 @@ export class Viewmodel {
       magSeatQuat: new THREE.Quaternion().setFromEuler(
         new THREE.Euler().fromArray(model.nodes.magSeat.rot)
       ),
-      gripR: model.nodes.gripR,
-      gripL: model.nodes.gripL,
+      hold,
       chargePull: new THREE.Vector3().fromArray(model.nodes.chargePull ?? [0, 0, 0]),
       boltTravel: new THREE.Vector3().fromArray(model.nodes.boltTravel ?? [0, 0, 0]),
       slideTravel: new THREE.Vector3().fromArray(model.nodes.slideTravel ?? [0, 0, 0]),
@@ -458,88 +440,63 @@ export class Viewmodel {
       triggerPull: model.nodes.triggerPull ?? -0.3,
       magLen: model.magSize?.len ?? 0.2,
       shell: model.shell,
-      lhandPose: model.id === 'pistol' ? 'cup' : 'clamp',
     };
-    this._fitSupportHand(entry);
     this.weapons.set(model.id, entry);
     return entry;
   }
 
-  /**
-   * GROUND THE SUPPORT HAND ON THE HANDGUARD — once, at build time.
-   *
-   * Two halves, and both are needed: geometry alone still reads as two floating
-   * objects, and AO alone cannot close a 10 mm gap.
-   *
-   *  1. `Arm.fitToCylinder` searches each distal joint for the rotation that puts
-   *     that fingertip's contact patch on the handguard surface (<=1 mm off, up
-   *     to 1.5 mm buried), measured through the real transform chain rather than
-   *     derived analytically — see the note there for why the analytic version
-   *     was 8-14 mm out in every frame despite the maths being right.
-   *  2. The contact points that come back are then used to bake a contact-AO
-   *     gradient into BOTH sides of the interface: the handguard here, the glove
-   *     in `Arm.bakeContactAO`. 0.55 multiply at the contact, easing to 1.0 over
-   *     12 mm.
-   *
-   * The AO mask lives in vColor.b, which the library's shader turns into
-   * `orm.r *= 1 - vColor.b * wear[2]`; wear[2] is 0.5 on every weapon material,
-   * so a mask of 0.9 is the 0.55 multiply asked for.
-   */
-  _fitSupportHand(w) {
-    const hg = w.model.nodes.handguard;
-    const gL = w.gripL;
-    if (!hg || !gL || w.id === 'pistol') return;
-    this._handPosL.fromArray(gL.pos);
-    handBasis(this._handQuatL, gL.finger ?? [0.82, 0.5, -0.28], gL.back ?? [-0.5, 0.32, -0.8]);
-    const poseName = `clamp:${w.id}`;
-    this.armL.setPose('clamp');
-    const contacts = this.armL.fitToCylinder(
-      this._handPosL,
-      this._handQuatL,
-      hg.axis,
-      hg.dir,
-      hg.r,
-      { clearance: 0.001, poseName }
-    );
-    w.lhandPose = poseName;
-    // Only keep contacts that actually landed on the handguard's own extent —
-    // a fingertip that overshot past the end cap must not paint AO on the barrel.
-    const z0 = Math.max(hg.z0, hg.z1);
-    const z1 = Math.min(hg.z0, hg.z1);
-    const kept = contacts.filter((p) => p.z <= z0 + 0.012 && p.z >= z1 - 0.012);
-    this.armL.bakeContactAO(kept, 0.012, 0.7);
-    this._bakeContactAOOnWeapon(w, kept, 0.012, 0.9);
-    this.armL.setPose(poseName);
+  /** Swap a weapon's model for one with other parts on it. */
+  replaceWeapon(model, def) {
+    const old = this.weapons.get(model.id);
+    const inHand = this.active === old;
+    if (inHand) this.stopClip();
+    old.group.removeFromParent();
+    for (const m of old.meshes) m.geometry.dispose();
+    const entry = this.addWeapon(model, def);
+    if (inHand) {
+      this.active = null;
+      this.setActive(model.id);
+    }
+    return entry;
   }
 
   /**
-   * The weapon side of the same contact gradient. The handguard geometry already
-   * carries wear/grime/AO masks from `bakeMasks`, so this only ever RAISES the
-   * AO channel — the edge-wear and grime layers are untouched.
+   * Put both hands on a freshly built weapon: palms onto the metal, fingers
+   * closed around it, index on the trigger, and the support hand's second hold
+   * on the magazine for the reload. Everything is in weapon space.
    */
-  _bakeContactAOOnWeapon(w, contacts, radius, peak) {
-    if (!contacts.length) return;
-    const r2 = radius * radius;
-    for (const mesh of w.meshes) {
-      const geo = mesh.geometry;
-      const pos = geo.getAttribute('position');
-      const col = geo.getAttribute('color');
-      if (!pos || !col) continue;
-      for (let i = 0; i < pos.count; i++) {
-        _v.fromBufferAttribute(pos, i);
-        let closest = Infinity;
-        for (const c of contacts) {
-          const d2 = _v.distanceToSquared(c);
-          if (d2 < closest) closest = d2;
-        }
-        if (closest > r2) continue;
-        const t = 1 - Math.sqrt(closest) / radius;
-        const s = t * t * t * (t * (t * 6 - 15) + 10);
-        const k = i * 3 + 2;
-        col.array[k] = Math.max(col.array[k], peak * s);
-      }
-      col.needsUpdate = true;
+  _takeHold(model, group, parts) {
+    const n = model.nodes;
+    const hands = {};
+    this.rig.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(this.rig.matrixWorld).invert();
+    const m = new THREE.Matrix4();
+    const surface = (root, near, r) => {
+      const s = new Surface();
+      root.traverse((o) => { if (o.isMesh && o.material) s.add(o.geometry, m.multiplyMatrices(inv, o.matrixWorld), near, r); });
+      return s;
+    };
+    const take = (arm, key, spec, s) => {
+      const quat = handBasis(new THREE.Quaternion(), spec.finger, spec.back);
+      const pos = arm.hold(`${key}:${model.id}`, quat, spec, s);
+      hands[key] = { pos: pos.toArray(), finger: spec.finger, back: spec.back, quat, pose: `${key}:${model.id}` };
+    };
+    const centre = (spec) => new THREE.Vector3().fromArray(spec.anchor ?? spec.pos);
+    take(this.armR, 'grip', n.gripR, surface(group, centre(n.gripR), 0.13));
+    const left = surface(group, centre(n.gripL), 0.13);
+    if (n.gripL.over) this.armR.addTo(left);
+    take(this.armL, 'support', n.gripL, left);
+    if (parts.magazine) {
+      const seat = n.magSeat.pos;
+      const len = model.magSize?.len ?? 0.2;
+      const spec = n.magHold ?? { anchor: [0, seat[1] - len * 0.66, seat[2] - 0.004], local: [0.004, -0.03, -0.076], finger: [0.3, 0.12, -0.94], back: [-0.95, -0.1, -0.3], base: [-0.2, -0.45, -1.2] };
+      take(this.armL, 'mag', spec, surface(parts.magazine, centre(spec), 0.15));
+      const h = hands.mag;
+      // where the magazine sits in the hand that took it, so it never jumps
+      const wrist = new THREE.Matrix4().compose(new THREE.Vector3().fromArray(h.pos), h.quat, new THREE.Vector3(1, 1, 1));
+      h.carry = wrist.invert().multiply(new THREE.Matrix4().compose(parts.magazine.position, parts.magazine.quaternion, new THREE.Vector3(1, 1, 1)));
     }
+    return hands;
   }
 
   setActive(id) {
@@ -555,9 +512,8 @@ export class Viewmodel {
     this.boltHold = 0;
     this.magInHand = 0;
     this.magVisible = true;
-    this.armR.setPose('grip');
-    // The FITTED clamp for this weapon, not the authored one — see _fitSupportHand.
-    this.armL.setPose(w.lhandPose ?? (id === 'pistol' ? 'cup' : 'clamp'));
+    this.armR.setPose(w.hold.grip.pose);
+    this.armL.setPose(w.hold.support.pose);
     return w;
   }
 
@@ -873,13 +829,16 @@ export class Viewmodel {
     this._pumpStroke = stroke;
 
     /* -------- hands (first: the magazine can be held by one) ---------- */
-    this._solveHands(w, res);
+    this._solveHands(w, res, dt);
 
     /* -------- moving parts -------------------------------------------- */
     this._updateParts(w, dt, s, res);
 
     /* -------- reticle -------------------------------------------------- */
     this._updateReticle(w, ads);
+    // Behind a scope the picture is the interface's: glass, black surround, crosshair.
+    this.scoped = w.optic?.kind === 'scope' && this.adsT > 0.9 && !this.debugFrozen;
+    this.rig.visible = !this.scoped;
 
     /* -------- viewmodel FOV ------------------------------------------- */
     const fovBase = 60;
@@ -950,20 +909,13 @@ export class Viewmodel {
   }
 
   _magFromHand(w, magGroup, weight) {
-    // The hand target is a WRIST in weapon space, so the magazine has to be
-    // offset into the palm (about 62 mm along the hand's -Z, the metacarpal
-    // axis) before the along-the-magazine offset — otherwise the mag is gripped
-    // by thin air behind the hand.
-    _q.copy(this._handQuatL);
-    _v.copy(this._handPosL);
-    _v2.set(0, w.magLen * 0.62, -0.062).applyQuaternion(_q);
-    _v.add(_v2);
+    _m.compose(this._handPosL, this._handQuatL, _v2.set(1, 1, 1)).multiply(w.hold.mag.carry);
+    _m.decompose(_v, _q, _v2);
     magGroup.position.lerpVectors(w.magSeatPos, _v, weight);
-    _q2.copy(w.magSeatQuat).slerp(_q, weight);
-    magGroup.quaternion.copy(_q2);
+    magGroup.quaternion.copy(w.magSeatQuat).slerp(_q, weight);
   }
 
-  _solveHands(w, res) {
+  _solveHands(w, res, dt) {
     // Shoulders are body-fixed: express the camera-space anchor in rig space.
     _q.copy(this.rig.quaternion).invert();
     _v.copy(this.shoulderR).sub(this.rig.position).applyQuaternion(_q);
@@ -972,30 +924,20 @@ export class Viewmodel {
     this.armL.shoulder.copy(_v);
 
     // ---- shooting hand: welded to the grip ----
-    const gR = w.gripR;
-    this._handPos.fromArray(gR.pos);
-    handBasis(this._handQuat, gR.finger ?? [0, -0.35, -0.94], gR.back ?? [0.95, 0.25, 0.18]);
-    this.armR.solve(this._handPos, this._handQuat);
+    const gR = w.hold.grip;
     this.armR.setTrigger(this.triggerT);
+    this.armR.setPose(gR.pose, 1);
+    this.armR.solve(this._handPos.fromArray(gR.pos), gR.quat);
 
-    // ---- support hand: grip, or wherever the clip puts it ----
-    const gL = w.gripL;
-    let pos = gL.pos;
-    let finger = gL.finger ?? [0.82, 0.5, -0.28];
-    let back = gL.back ?? [-0.5, 0.32, -0.8];
-    let pose = w.lhandPose ?? (w.id === 'pistol' ? 'cup' : 'clamp');
-    if (res.active && res.lhand.weight > 0.5) {
-      pos = res.lhand.pos;
-      finger = res.lhand.finger;
-      back = res.lhand.back;
-      pose = res.lhand.pose;
-    }
-    this._handPosL.set(pos[0], pos[1], pos[2]);
-    if (w.parts.pump && (!res.active || res.lhand.weight <= 0.5)) {
-      this._handPosL.addScaledVector(w.pumpTravel, this._pumpStroke ?? 0);
-    }
-    handBasis(this._handQuatL, finger, back);
-    if (pose !== this.armL.pose) this.armL.setPose(pose);
+    // ---- support hand: on its grip, or wherever the clip puts it ----
+    const gL = w.hold.support;
+    const clip = res.active && res.lhand.weight > 0.5;
+    const at = clip ? res.lhand : gL;
+    this._handPosL.set(at.pos[0], at.pos[1], at.pos[2]);
+    if (w.parts.pump && !clip) this._handPosL.addScaledVector(w.pumpTravel, this._pumpStroke ?? 0);
+    handBasis(this._handQuatL, at.finger, at.back);
+    const pose = at.pose === 'wrap' ? gL.pose : at.pose === 'mag' ? w.hold.mag.pose : at.pose;
+    this.armL.setPose(pose, 1 - Math.exp(-dt * 18));
     this.armL.solve(this._handPosL, this._handQuatL);
   }
 
@@ -1117,6 +1059,15 @@ export class Viewmodel {
     if (!w) return out.set(0, 0, -1);
     out.set(0, 0, -1).transformDirection(w.group.matrixWorld).normalize();
     return out;
+  }
+
+  /** Sleeves, skin and gloves of one operator (OperatorKit.arms). */
+  wear(look) {
+    this.sleeves.dye(look);
+    this.armL.glove.kit.dye.value.set(look.glove);
+    const d = this.sleeves.dress(look.style);
+    this.armL.setSleeve(d);
+    this.armR.setSleeve(d, look.style === 'guard');
   }
 
   dispose() {

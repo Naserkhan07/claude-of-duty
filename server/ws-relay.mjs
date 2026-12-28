@@ -1,6 +1,11 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
+import { cleanState, ONLINE, RoomMatch } from './match.mjs';
 
+/** Nobody needs to send more than this; anything bigger is dropped with its sender. */
+const MAX_FRAME = 16384, MAX_CLIENTS = 200, MAX_PER_SECOND = 160;
+const MAPS = ['market', 'shipment', 'rust', 'shoothouse'];
+const text = (v, len) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, len);
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 function encodeFrame(text) {
@@ -43,6 +48,10 @@ function decodeFrames(buf, onMessage, onClose) {
       len = Number(buf.readBigUInt64BE(pos));
       pos += 8;
     }
+    if (len > MAX_FRAME) {
+      onClose();
+      return Buffer.alloc(0);
+    }
     const maskLen = masked ? 4 : 0;
     if (pos + maskLen + len > buf.length) break;
     const data = Buffer.allocUnsafe(len);
@@ -71,10 +80,10 @@ export function attachMultiplayerServer(httpServer, path = '/ow-mp') {
   httpServer.__owMpAttached = true;
 
   const rooms = new Map([
-    ['pub-na-market', { id: 'pub-na-market', name: 'NA-EAST // KARKH TDM', region: 'NA-EAST', map: 'market', mode: 'tdm', maxPlayers: 16, private: false, hostId: null, clients: new Map() }],
-    ['pub-eu-shipment', { id: 'pub-eu-shipment', name: 'EU-WEST // CARGO 24/7', region: 'EU-WEST', map: 'shipment', mode: 'domination', maxPlayers: 12, private: false, hostId: null, clients: new Map() }],
-    ['pub-me-rust', { id: 'pub-me-rust', name: 'ME-CENTRAL // RUST BR', region: 'ME-CENTRAL', map: 'rust', mode: 'br', maxPlayers: 20, private: false, hostId: null, clients: new Map() }],
-    ['pub-ap-killhouse', { id: 'pub-ap-killhouse', name: 'APAC // SHOOTHOUSE PRO', region: 'APAC', map: 'shoothouse', mode: 'tdm', maxPlayers: 12, private: false, hostId: null, clients: new Map() }],
+    ['pub-na-market', { id: 'pub-na-market', name: 'KARKH TEAM FIGHT', region: 'LOCAL', map: 'market', mode: 'tdm', maxPlayers: 16, private: false, hostId: null, clients: new Map() }],
+    ['pub-eu-shipment', { id: 'pub-eu-shipment', name: 'CARGO DOCK GUN GAME', region: 'LOCAL', map: 'shipment', mode: 'gungame', maxPlayers: 12, private: false, hostId: null, clients: new Map() }],
+    ['pub-me-rust', { id: 'pub-me-rust', name: 'REFINERY FREE-FOR-ALL', region: 'LOCAL', map: 'rust', mode: 'ffa', maxPlayers: 20, private: false, hostId: null, clients: new Map() }],
+    ['pub-ap-killhouse', { id: 'pub-ap-killhouse', name: 'KILLHOUSE DRILL', region: 'LOCAL', map: 'shoothouse', mode: 'tdm', maxPlayers: 12, private: false, hostId: null, clients: new Map() }],
   ]);
 
   const clients = new Map();
@@ -91,12 +100,17 @@ export function attachMultiplayerServer(httpServer, path = '/ow-mp') {
         mode: r.mode,
         players: r.clients.size,
         maxPlayers: r.maxPlayers,
-        private: !!r.private,
+        private: !!(r.private || r.password),
         dedicated: r.id.startsWith('pub-'),
       });
     }
     return out;
   };
+
+  /** The fight in a room, made when the first player goes in. */
+  const matchOf = (room) => room.match ?? (room.match = new RoomMatch(room.mode, (id, m) => { const c = room.clients.get(id); if (c) send(c, m); }, (m, except) => broadcastRoom(room, m, except)));
+  const clock = setInterval(() => { for (const r of rooms.values()) if (r.clients.size) r.match?.tick(); }, 100);
+  httpServer.on('close', () => clearInterval(clock));
 
   const send = (c, obj) => {
     if (!c.alive || c.socket.destroyed) return;
@@ -125,6 +139,8 @@ export function attachMultiplayerServer(httpServer, path = '/ow-mp') {
     const room = rooms.get(c.roomId);
     if (room) {
       room.clients.delete(c.id);
+      room.match?.leave(c.id);
+      if (!room.clients.size) room.match = null;
       broadcastRoom(room, { type: 'peer_left', id: c.id }, c.id);
       if (!room.id.startsWith('pub-') && room.clients.size === 0) {
         rooms.delete(room.id);
@@ -137,7 +153,7 @@ export function attachMultiplayerServer(httpServer, path = '/ow-mp') {
     const urlPath = (req.url || '').split('?')[0];
     if (urlPath !== path) return;
     const key = req.headers['sec-websocket-key'];
-    if (!key) {
+    if (!key || clients.size >= MAX_CLIENTS) {
       socket.destroy();
       return;
     }
@@ -164,6 +180,7 @@ export function attachMultiplayerServer(httpServer, path = '/ow-mp') {
     send(client, { type: 'welcome', id, rooms: roomList() });
 
     let pending = Buffer.alloc(0);
+    let second = 0, count = 0;
     const cleanup = () => {
       if (!client.alive) return;
       client.alive = false;
@@ -177,6 +194,9 @@ export function attachMultiplayerServer(httpServer, path = '/ow-mp') {
       pending = decodeFrames(
         pending,
         (raw) => {
+          const now = Math.floor(Date.now() / 1000);
+          if (now !== second) { second = now; count = 0; }
+          if (++count > MAX_PER_SECOND) return;
           let msg;
           try {
             msg = JSON.parse(raw);
@@ -193,30 +213,30 @@ export function attachMultiplayerServer(httpServer, path = '/ow-mp') {
             return;
           }
           if (msg.type === 'identity') {
-            if (typeof msg.name === 'string') client.name = msg.name.slice(0, 18);
-            if (typeof msg.clan === 'string') client.clan = msg.clan.slice(0, 6);
-            if (typeof msg.rank === 'string') client.rank = msg.rank.slice(0, 12);
+            if (typeof msg.name === 'string') client.name = text(msg.name, 18) || client.name;
+            if (typeof msg.clan === 'string') client.clan = text(msg.clan, 6);
+            if (typeof msg.rank === 'string') client.rank = text(msg.rank, 12);
             return;
           }
           if (msg.type === 'create_room') {
             leaveRoom(client);
-            const rid = `room-${crypto.randomBytes(2).toString('hex')}`;
+            const rid = `room-${crypto.randomBytes(4).toString('hex')}`;
             const room = {
               id: rid,
-              name: String(msg.name || `${client.name}'S SQUAD`).slice(0, 30),
-              region: String(msg.region || 'LOCAL').slice(0, 12),
-              map: String(msg.map || 'market'),
-              mode: String(msg.mode || 'tdm'),
+              name: text(msg.name, 30) || `${client.name}'S ROOM`,
+              region: 'LOCAL',
+              map: MAPS.includes(msg.map) ? msg.map : 'market',
+              mode: Object.hasOwn(ONLINE, msg.mode) ? msg.mode : 'tdm',
               maxPlayers: Math.max(2, Math.min(24, Number(msg.maxPlayers) || 12)),
               private: !!msg.private,
-              password: msg.password ? String(msg.password) : '',
+              password: text(msg.password, 24),
               hostId: id,
               clients: new Map(),
             };
             rooms.set(rid, room);
             room.clients.set(id, client);
             client.roomId = rid;
-            send(client, { type: 'joined', room: { ...room, players: 1, clients: undefined }, peers: [] });
+            send(client, { type: 'joined', room: { id: rid, name: room.name, region: room.region, map: room.map, mode: room.mode, maxPlayers: room.maxPlayers, private: room.private }, peers: [] });
             return;
           }
           if (msg.type === 'join_room') {
@@ -256,18 +276,31 @@ export function attachMultiplayerServer(httpServer, path = '/ow-mp') {
           const room = client.roomId ? rooms.get(client.roomId) : null;
           if (!room) return;
           if (msg.type === 'state') {
-            client.state = msg.state;
-            broadcastRoom(room, { type: 'peer_state', id, name: client.name, clan: client.clan, state: msg.state }, id);
+            const s = cleanState(msg.state);
+            if (!s) return;
+            client.state = s;
+            room.match?.state(id, s);
+            broadcastRoom(room, { type: 'peer_state', id, name: client.name, clan: client.clan, state: s }, id);
+          } else if (msg.type === 'deploy') matchOf(room).deploy(id, client.name, msg);
+          else if (msg.type === 'undeploy') room.match?.leave(id);
+          else if (msg.type === 'spawn') room.match?.spawn(id);
+          else if (msg.type === 'heal') room.match?.heal(id);
+          else if (msg.type === 'self') room.match?.self(id, msg);
+          else if (msg.type === 'hit') room.match?.hit(id, msg);
+          else if (msg.type === 'shot' || msg.type === 'boom') {
+            const v = (a) => (Array.isArray(a) && a.length === 3 && a.every(Number.isFinite) ? a : null);
+            const at = v(msg.o), dir = v(msg.d);
+            if (at && (dir || msg.type === 'boom')) broadcastRoom(room, { type: msg.type, id, o: at, d: dir, w: text(msg.w, 16), r: Math.min(14, Number(msg.r) || 6) }, id);
           } else if (msg.type === 'chat' || msg.type === 'quick_chat') {
-            const text = String(msg.text || '').slice(0, 140);
-            if (!text) return;
+            const said = text(msg.text, 140);
+            if (!said) return;
             broadcastRoom(room, {
               type: 'chat',
               id,
               name: client.name,
               clan: client.clan,
-              channel: msg.channel || 'all',
-              text,
+              channel: msg.channel === 'team' ? 'team' : 'all',
+              text: said,
               quick: msg.type === 'quick_chat',
             });
           } else if (msg.type === 'world_ping') {

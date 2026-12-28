@@ -738,6 +738,7 @@ export class PhysicsSystem {
         headshot: hit?.part === 'head',
         killed: false,
         point: p.point,
+        by: this.ctx.peek?.('ai')?.shooter ?? null, // null: the player fired
       });
     }
   }

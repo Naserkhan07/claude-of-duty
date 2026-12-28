@@ -4,7 +4,13 @@ import { WeaponMaterials, ENV_OCCLUSION } from './materials.js';
 import { Viewmodel } from './viewmodel.js';
 import { ProjectileSim } from './ballistics.js';
 import { WEAPON_DEFS, buildRecoilPattern, SPREAD_MODS } from './defs.js';
-import { WEAPON_BUILDERS, WEAPON_ORDER } from './models/index.js';
+import { WEAPON_ORDER } from './models/order.js';
+import { buildSide } from './models/sidearms.js';
+import { CARRY, buildKey, cleanBuild, issued, statsWith } from './attachments.js';
+import { buildScanned } from './models/scanned.js';
+import { SCANNED, loadGuns } from './gunkit.js';
+import { loadGloves } from './glove.js';
+import { loadArms } from './sleeve.js';
 import { clamp, clamp01, lerp, damp, DEG } from './mathx.js';
 
 /**
@@ -135,6 +141,8 @@ export class WeaponSystem {
     this.ctx = ctx;
     this.rng = ctx.rng.fork();
     this.mats = new WeaponMaterials(ctx);
+    [this.guns, this.mats.gloves, this.mats.sleeves] = await Promise.all([loadGuns(), loadGloves(), loadArms()]);
+    this.mats.guns = this.guns;
     this.sim = new ProjectileSim(ctx);
     this.viewmodel = new Viewmodel(ctx, this.mats);
     // three only honours `material.envMapIntensity` when the material carries its
@@ -152,11 +160,13 @@ export class WeaponSystem {
     for (const id of WEAPON_ORDER) {
       const def = { ...WEAPON_DEFS[id] };
       def.cycleTime = 60 / def.rpm;
-      const model = WEAPON_BUILDERS[id]();
+      const build = issued(id);
+      const model = this._model(id, build);
       const entry = this.viewmodel.addWeapon(model, def);
       tris += entry.tris;
       this.states.set(id, {
         def,
+        build,
         pattern: buildRecoilPattern(def, Rng),
         mag: def.magSize,
         chambered: true,
@@ -165,8 +175,6 @@ export class WeaponSystem {
         modeIndex: 0,
       });
     }
-    for (const p of ['wrap', 'pinch', 'open', 'cup']) this.viewmodel.armL.setPose(p);
-    this.viewmodel.armR.setPose('grip');
     this.viewmodel.setActive(this.activeId);
     this.viewmodel.play('draw');
 
@@ -200,7 +208,7 @@ export class WeaponSystem {
   }
 
   get weaponIds() {
-    return [...this.states.keys()];
+    return this.loadout ?? [...this.states.keys()];
   }
 
   get ammo() {
@@ -283,6 +291,7 @@ export class WeaponSystem {
     h.spread = Math.min(1, Math.max(0, this._spread / 6));
     h.firing = this.firing;
     h.lethalCount = this.grenades;
+    h.tacticalCount = this.ctx.peek('modes')?.tacticals ?? 0;
     return h;
   }
 
@@ -291,6 +300,7 @@ export class WeaponSystem {
   /* ====================================================================== */
 
   setWeapon(id) {
+    if (this.loadout && !this.loadout.includes(id)) return false;
     if (!this.states.has(id) || id === this.activeId || this._switchTo) return false;
     this._switchTo = id;
     this._switchTimer = this.viewmodel.play('holster');
@@ -327,6 +337,34 @@ export class WeaponSystem {
     this.viewmodel.play(empty ? 'reloadEmpty' : 'reloadTac');
     this._pendingReloadEmpty = empty;
     return true;
+  }
+
+  /** Hit whoever is within arm's reach with the gun itself. */
+  strike() {
+    if (this._strikeT > this.ctx.time.elapsed || this.reloading || this.switching) return false;
+    this._strikeT = this.ctx.time.elapsed + 0.75;
+    this.ctx.events.emit('weapon:strike', {});
+    const vm = this.viewmodel;
+    vm.recPos.kick(-1.6, 0.9, -5.2);
+    vm.recRot.kick(-2.2, 5.0, 3.4);
+    this.player?.addKick?.(0.05, -0.05, 0.03);
+    this._fireTimer = Math.max(this._fireTimer, 0.45);
+    const cam = this.ctx.camera;
+    const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion);
+    const from = this.player?.eyePosition ?? cam.position;
+    let best = null, near = 2.3;
+    for (const a of [...(this.ctx.peek('ai')?.agents ?? []), ...(this.ctx.peek('net')?.foes ?? [])]) {
+      if (!a.alive || a.team === 0) continue;
+      const to = a.position.clone().setY(a.position.y + 1.2).sub(from);
+      const d = to.length();
+      if (d < near && to.normalize().dot(dir) > 0.72) { near = d; best = a; }
+    }
+    if (best) {
+      const point = best.position.clone().setY(best.position.y + 1.2);
+      this.ctx.events.emit('damage:dealt', { target: best, amount: 135, headshot: false, killed: false, point, from, weapon: 'STRIKE', incident: dir });
+    }
+    this.ctx.peek('audio')?.play?.('land', best ? best.position : null, {});
+    return !!best;
   }
 
   inspect() {
@@ -384,6 +422,7 @@ export class WeaponSystem {
     this._right.set(1, 0, 0).applyQuaternion(cam.quaternion);
     this._up.set(0, 1, 0).applyQuaternion(cam.quaternion);
     this.viewmodel.muzzleWorld(this._muzzle);
+    this.avatar?.aimShot(this._muzzle, this._camDir);
     const seed = this.rng.u32();
     const pellets = def.pellets ?? 1;
     const baseSpread = this._spread;
@@ -404,7 +443,7 @@ export class WeaponSystem {
         origin: this._muzzle,
         dir: this._dir,
         speed: def.muzzleVelocity,
-        damage: def.damage,
+        damage: def.damage * (s.damageMul ?? 1),
         penetration: def.penetration,
         dragK: def.dragK,
         dropoff: def.dropoff,
@@ -479,6 +518,7 @@ export class WeaponSystem {
           this.activeId = this._switchTo;
           this._switchTo = null;
           this.viewmodel.setActive(this.activeId);
+          if (this.finishOf) this.setSkin(this.finishOf(this.activeId));
           this.viewmodel.play('draw');
           this._shotIndex = 0;
           this._spread = 0;
@@ -597,9 +637,11 @@ export class WeaponSystem {
   update(dt, ctx) {
     const s = this.state;
     if (!s) return;
+    this.mats.updateSkin(ctx.time.elapsed);
     const def = s.def;
     const input = ctx.input;
     const player = this.player ?? (this.player = ctx.peek('player'));
+    if (player?.movement) player.movement.gunMul = CARRY[this.activeId];
     const st = this._state;
 
     this._sinceShot += dt;
@@ -612,23 +654,24 @@ export class WeaponSystem {
     if (this._sinceShot > 0.6) this._shotIndex = 0;
 
     // ---- gather state ----------------------------------------------------
-    const live = !input.frozen && input.enabled !== false && this.debugMode === null && !player?.dead;
+    const live = !player?.driver && !player?.swimming && !this.disarmed && !input.frozen && input.enabled !== false && this.debugMode === null && !player?.dead;
     st.ads = live ? input.ads || player?.adsRequested === true : this.debugMode === 'ads';
     st.sprint = live ? player?.sprinting === true && this._sinceShot > 0.3 : false;
     st.speed = player?.horizontalSpeed ?? player?.speed ?? 0;
     st.crouch = player?.stance === 'crouch';
     st.airborne = player?.airborne === true;
-    st.lowReady = player?.state === 'mantle' || player?.mantling === true;
+    st.lowReady = player?.state === 'mantle' || player?.swimming || player?.mantling === true;
     st.empty = s.mag === 0 && !s.chambered;
 
     // ---- input -----------------------------------------------------------
     if (live) {
       if (input.actionPressed('reload')) this.reload();
       if (input.actionPressed('grenade')) this.throwGrenade();
+      if (input.actionPressed('melee')) this.strike();
       if (input.pressed('KeyB')) this.cycleFireMode();
       if (input.pressed('KeyI')) this.inspect();
       const ids = this.weaponIds;
-      for (let i = 0; i < Math.min(9, ids.length); i++) {
+      for (let i = 0; i < Math.min(9, ids.length) && !this.avatar?.wheelOpen && !this.menuOpen; i++) {
         if (input.pressed(`Digit${i + 1}`)) this.setWeapon(ids[i]);
       }
       if (input.pressed('Tab')) this.nextWeapon();
@@ -697,6 +740,12 @@ export class WeaponSystem {
       const def = this.current;
       vm.muzzleWorld(this._firePayload.origin);
       vm.boreDir(this._firePayload.dir);
+      const body = this.avatar?.active ? this.avatar.body : null;
+      this._firePayload.world = !!body; // third person: the flash is in the world
+      if (body) {
+        this._firePayload.origin.copy(body.animator.muzzleWorld);
+        this._firePayload.dir.copy(body.animator.muzzleDir);
+      }
       this._firePayload.weapon = def;
       this._firePayload.seed = this._fireSeed >>> 0;
       for (let i = 0; i < this._pendingShots; i++) {
@@ -712,7 +761,8 @@ export class WeaponSystem {
       q.t -= dt;
       if (q.t > 0) continue;
       q.t = -1;
-      vm.ejectWorld(this._shellPayload.position);
+      if (this.avatar?.active) this._shellPayload.position.copy(this.avatar.body.animator.ejectWorld);
+      else vm.ejectWorld(this._shellPayload.position);
       vm.ejectVelocity(this._shellPayload.velocity, 2.3 + this.rng.float() * 1.2);
       const pv = this.player?.velocity;
       if (pv) this._shellPayload.velocity.add(pv);
@@ -761,6 +811,7 @@ export class WeaponSystem {
     if (this.grenades <= 0 || this._grenadeCooldown > 0) return false;
     const cam = this.ctx.camera;
     const phys = this.physics ?? this.ctx.peek('physics');
+    const L = this.lethal ?? { fuse: 2, radius: 8.5, damage: 185, speed: 17.5 };
     this.grenades--;
     this._grenadeCooldown = 0.55;
     this._ensureGrenadeAssets();
@@ -768,7 +819,7 @@ export class WeaponSystem {
     const dir = new THREE.Vector3(0, 0, -1).applyQuaternion(cam.quaternion).normalize();
     const pos = cam.position.clone().addScaledVector(dir, 0.55);
     pos.y -= 0.12;
-    const vel = dir.clone().multiplyScalar(17.5);
+    const vel = dir.clone().multiplyScalar(L.speed);
     vel.y += 4.2;
     const pv = this.player?.velocity;
     if (pv) vel.addScaledVector(pv, 0.35);
@@ -778,6 +829,7 @@ export class WeaponSystem {
     const led = new THREE.Mesh(this._fragLedGeo, this._fragLedMat);
     led.position.y = 0.055;
     mesh.add(shell, led);
+    mesh.scale.setScalar(L.scale ?? 1);
     mesh.position.copy(pos);
     this.ctx.scene.add(mesh);
 
@@ -791,15 +843,15 @@ export class WeaponSystem {
         velocity: vel,
         restitution: 0.34,
         friction: 0.65,
-        lifetime: 3.5,
+        lifetime: L.fuse + 1.5,
         object3D: mesh,
         surfaceType: 'metal',
       });
     }
 
-    this._liveGrenades.push({ mesh, body, pos, vel, fuse: 2.0, led });
+    this._liveGrenades.push({ mesh, body, pos, vel, fuse: L.fuse, led, L, was: vel.clone(), age: 0 });
     this.player?.addKick?.(-0.08, 0.04, 0.03);
-    this.ctx.peek('ui')?.spawnGrenade?.(pos.clone(), 2.0);
+    this.ctx.peek('ui')?.spawnGrenade?.(pos.clone(), L.impact ? 1 : L.fuse);
     return true;
   }
 
@@ -813,6 +865,16 @@ export class WeaponSystem {
         if (g.pos.y < 0.08) { g.pos.y = 0.08; g.vel.y *= -0.35; g.vel.x *= 0.65; g.vel.z *= 0.65; }
         g.mesh.position.copy(g.pos);
       }
+      g.age += dt;
+      if (g.L.impact && g.age > 0.04) {
+        // a sharp turn means it has just hit something; a body close by counts too
+        const v = g.body?.velocity ?? g.vel;
+        const turn = Math.hypot(v.x - g.was.x, v.z - g.was.z) + Math.max(0, v.y - g.was.y);
+        const at = g.body?.position ?? g.pos;
+        const foes = [...(this.ctx.peek('ai')?.agents ?? []), ...(this.ctx.peek('net')?.foes ?? [])];
+        if (turn > 2.2 || foes.some((a) => a.alive && a.team !== 0 && Math.hypot(a.position.x - at.x, a.position.z - at.z) < 0.7 && Math.abs(a.position.y + 0.9 - at.y) < 1.1)) g.fuse = 0;
+        g.was.set(v.x, v.y, v.z);
+      }
       g.led.visible = ((g.fuse * 10) | 0) % 2 === 0;
       if (g.fuse <= 0) {
         const blastPos = (g.body?.position ? new THREE.Vector3(g.body.position.x, g.body.position.y, g.body.position.z) : g.mesh.position.clone());
@@ -821,8 +883,8 @@ export class WeaponSystem {
         this._liveGrenades.splice(i, 1);
         this.ctx.events.emit('explosion', {
           position: blastPos,
-          radius: 8.5,
-          damage: 185,
+          radius: g.L.radius,
+          damage: g.L.damage,
           source: 'player',
         });
       }
@@ -917,7 +979,78 @@ export class WeaponSystem {
     this._switchTo = null;
     this.activeId = id;
     this.viewmodel.setActive(id);
+    if (this.finishOf) this.setSkin(this.finishOf(id));
     return true;
+  }
+
+  /**
+   * Limit the player to these weapons (battle royale, gun game); null = all.
+   * A weapon picked up off the floor carries its own ammunition and rarity.
+   */
+  setLoadout(ids) {
+    this.loadout = ids ? [...ids] : null;
+    if (ids?.length && !ids.includes(this.activeId)) this.setWeaponImmediate(ids[0]);
+    if (!ids) {
+      for (const s of this.states.values()) {
+        s.damageMul = 1;
+        s.mag = s.def.magSize;
+        s.chambered = true;
+        s.reserve = s.def.reserve;
+      }
+    }
+  }
+
+  _model(id, build) { return SCANNED[id] ? buildScanned(id, this.guns, build) : buildSide(id, this.guns, build); }
+
+  /** The fitted gun simplified into one mesh, with factory and finished materials. */
+  lowModel(id) {
+    const s = this.states.get(id);
+    this.guns.lod = 1;
+    const model = this._model(id, s.build);
+    const out = this.guns.merge(model);
+    this.guns.lod = 0;
+    return out;
+  }
+
+  /** Fit a gun with these parts: new model, new numbers. Cheap when nothing changes. */
+  fit(id, wanted) {
+    const s = this.states.get(id);
+    if (!s) return false;
+    const build = cleanBuild(id, wanted);
+    if (buildKey(build) === buildKey(s.build)) return false;
+    s.build = build;
+    // the viewmodel and the shooting code both hold this object
+    Object.assign(s.def, statsWith(WEAPON_DEFS[id], id, build));
+    s.pattern = buildRecoilPattern(s.def, Rng);
+    s.mag = Math.min(s.mag, s.def.magSize);
+    // dropped magazines share the old model's geometry
+    for (const q of this._magPools?.get(id) ?? []) {
+      if (q.body) this.physics?.removeRigidBody?.(q.body);
+      q.group.removeFromParent();
+      const i = this._droppedMags.indexOf(q);
+      if (i >= 0) this._droppedMags.splice(i, 1);
+    }
+    this._magPools?.delete(id);
+    this.viewmodel.replaceWeapon(this._model(id, build), s.def);
+    this.ctx.events.emit('weapon:built', { id });
+    return true;
+  }
+
+  /** Finish per gun: `of(id)` names it. Applied as each gun comes to hand. */
+  setFinishes(of) {
+    this.finishOf = of;
+    this.setSkin(of(this.activeId));
+  }
+
+  stock(id, { rounds, reserve, damageMul = 1, rarity = 0 }) {
+    const s = this.states.get(id);
+    if (!s) return;
+    const n = Math.max(0, Math.min(s.def.magSize, rounds ?? s.def.magSize));
+    s.chambered = n > 0;
+    s.mag = Math.max(0, n - 1);
+    s.reserve = reserve ?? s.def.magSize * 2;
+    s.damageMul = damageMul;
+    s.rarity = rarity;
   }
 
   /** Apply a Store weapon finish live onto the viewmodel. */

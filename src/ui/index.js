@@ -1,6 +1,7 @@
+import { applySettings, settings, watchSettings } from '../core/settings.js';
 import * as THREE from 'three';
 import { installStyles, removeStyles } from './style.js';
-import { el, clamp, clamp01, damp, setStyle } from './util.js';
+import { el, clamp, clamp01, damp, setStyle, setText } from './util.js';
 import { Crosshair } from './crosshair.js';
 import { Hitmarkers } from './hitmarkers.js';
 import { DamageArcs } from './damage.js';
@@ -11,6 +12,7 @@ import { Compass, MatchBar } from './compass.js';
 import { Minimap } from './minimap.js';
 import { WorldMarkers } from './markers.js';
 import { Prompt, Banner } from './prompts.js';
+import { TouchControls } from './touch.js';
 import { PauseMenu } from './menu.js';
 import { DeployLobby, DeathScreen } from './lobby.js';
 import { CombatDemo } from './demo.js';
@@ -94,9 +96,15 @@ export class UiSystem {
     this.commsBox = el('div', 'ow-comms', this.chromeLayer);
     this.commsLines = el('div', null, this.commsBox);
     this.commsHint = el('div', 'ow-comms-hint', this.commsBox, '[X] WORLD PING · [M] LOBBY');
+    applySettings(ctx);
     this.menu = new PauseMenu(this.root, ctx);
+    watchSettings(ctx);
+    this.scope = el('div', 'ow-scope', this.root);
+    this.scope.innerHTML = '<i></i>';
+    this.fps = el('div', 'ow-fps', this.root);
     this.lobby = new DeployLobby(this.root, ctx);
     this.death = new DeathScreen(this.root, ctx, this.lobby);
+    this.touch = TouchControls.wanted() ? new TouchControls(ctx, this) : null;
 
     this.health.onBeat = (i) => this.sfx('heartbeat', 0.35 + i * 0.5);
 
@@ -185,7 +193,7 @@ export class UiSystem {
       // The payload means "damage dealt TO e.target". `ai` uses it for enemy
       // rounds that connect with the player, which must not draw a hitmarker or
       // a "YOU killed" killfeed row — that arrives as `damage:taken` below.
-      if (this._isPlayerTarget(e.target)) return;
+      if (this._isPlayerTarget(e.target) || e.by || e.friendly) return;
       const kind = e.killed ? 'kill' : e.headshot ? 'head' : e.armour ? 'armour' : 'hit';
       this.hitmarker(kind);
       if (e.point) {
@@ -204,7 +212,7 @@ export class UiSystem {
           mine: true,
         });
         this.banner.show('Enemy Eliminated', e.headshot ? '+150 XP · HEADSHOT' : '+100 XP');
-        this.state.scoreUs++;
+        if (!ctx.peek('modes')?.match) this.state.scoreUs++;
       }
     });
 
@@ -223,19 +231,21 @@ export class UiSystem {
     });
 
     on('actor:death', (e) => {
-      if (ctx.time.elapsed - this._lastKillAt < 0.3) return; // already credited
+      const k = e?.actor?.killer;
+      if (k === 'player') return; // credited by the damage:dealt row above
       this.killfeed.push({
-        attacker: e?.by?.name ?? 'ENEMY',
+        attacker: k === 'gas' ? 'GAS' : k?.name ?? 'ENEMY',
         victim: e?.actor?.name ?? 'OPERATOR',
-        attackerFriendly: false,
+        attackerFriendly: k?.team === 0,
       });
     });
 
     on('player:death', () => {
       this.state.health = 0;
-      this.state.scoreThem++;
-      this.killfeed.push({ attacker: 'ENEMY', victim: 'YOU', headshot: false, attackerFriendly: false });
-      this.death?.show?.();
+      const modes = ctx.peek('modes');
+      if (!modes?.match) this.state.scoreThem++;
+      this.killfeed.push({ attacker: ctx.peek('ai')?.lastAttacker?.name ?? 'ENEMY', victim: 'YOU', headshot: false, attackerFriendly: false });
+      if (!modes?.ownsDeath) this.death?.show?.(); // battle royale decides what happens next
     });
 
     on('player:respawn', () => {
@@ -441,7 +451,7 @@ export class UiSystem {
 
     // ---- lobby / death / pause -------------------------------------------
     if (ctx.input.enabled && !ctx.input.frozen) {
-      if (ctx.input.pressed('KeyM') && !this.death.open) {
+      if (ctx.input.pressed('KeyM') && !(ctx.peek('modes')?.match?.map && !this.lobby.open) && !this.death.open && !/INPUT|TEXTAREA/.test(document.activeElement?.tagName)) {
         if (this.lobby.open) this.lobby.deploy();
         else {
           if (this.menu.open) this.menu.close();
@@ -451,13 +461,21 @@ export class UiSystem {
         this.menu.toggle();
       }
       // Only auto-pause when pointer lock is lost during active unpaused play.
-      if (this.menu.open || this.lobby.open || this.death.open) this._hadPointerLock = false;
+      if (this.menu.open || this.lobby.open || this.death.open || ctx.peek('modes')?.match?.ended) this._hadPointerLock = false;
       else if (ctx.input.pointerLocked) this._hadPointerLock = true;
       else if (this._hadPointerLock) {
         this._hadPointerLock = false;
         this.menu.show();
       }
     }
+    this.touch?.update(this.menu.open || this.lobby.open || this.death.open || !!ctx.peek('modes')?.match?.ended);
+    const scoped = !!ctx.peek('weapons')?.viewmodel?.scoped && !ctx.peek('avatar')?.active && !this.lobby.open && !this.death.open && !ctx.peek('player')?.dead;
+    if (scoped !== this._scoped) { this._scoped = scoped; this.scope.classList.toggle('on', scoped); }
+    if (settings.fps) {
+      this._fpsN = (this._fpsN ?? 0) + 1;
+      this._fpsT = (this._fpsT ?? 0) + rawDt;
+      if (this._fpsT >= 0.5) { this.fps.textContent = `${Math.round(this._fpsN / this._fpsT)} fps`; this._fpsN = this._fpsT = 0; }
+    } else if (this.fps.textContent) this.fps.textContent = '';
     this.lobby.update(rawDt);
     this.death.update(rawDt);
     this.menu.update(rawDt);
@@ -552,6 +570,7 @@ export class UiSystem {
     this.crosshair.update(dt, s);
     this.hit.update(dt);
     this.arcs.update(dt, rx, rz, fx, fz);
+    setText(this.health.name, ctx.peek('modes')?.profile?.data.callsign ?? '');
     this.health.update(dt, s);
     this.ammo.update(dt, s);
     this.killfeed.update(dt);
@@ -620,10 +639,13 @@ export class UiSystem {
     if (net?.peers?.size) {
       for (const [, p] of net.peers) {
         if (n >= MAX_BLIPS) break;
+        // the other side shows only while it is shooting, as the soldiers do
+        const now = this.ctx.time.elapsed;
+        if (!p.alive || (p.team !== 0 && now - p.lastShot > 2 && now > (this.ctx.peek('ai')?.uavUntil ?? -1))) continue;
         const b = this._blips[n++];
         b.x = p.pos.x;
         b.z = p.pos.z;
-        b.kind = 'friend';
+        b.kind = p.team === 0 ? 'friend' : 'enemy';
         b.heading = (p.yaw * 180) / Math.PI;
       }
     }
@@ -637,7 +659,7 @@ export class UiSystem {
     const ping = net ? `${net.pingMs}MS` : '--';
     const peers = net ? net.peers.size : 0;
     const mode = (modes?.modeId ?? 'tdm').toUpperCase();
-    const hintText = `${mode} · PING ${ping} · PEERS ${peers} · [X] WORLD PING · [M] LOBBY`;
+    const hintText = net?.fighting ? `${mode}, ${peers + 1} PLAYERS, ${net.pingMs} MS` : mode;
     if (this._lastCommsHint !== hintText) {
       this._lastCommsHint = hintText;
       this.commsHint.textContent = hintText;
@@ -648,8 +670,8 @@ export class UiSystem {
     this.commsLines.innerHTML = '';
     for (const c of (net?.chat ?? []).slice(-3)) {
       const line = el('div', 'ow-comms-line', this.commsLines);
-      line.innerHTML = `<b>${c.name}:</b> `;
-      line.appendChild(document.createTextNode(c.text));
+      el('b', '', line).textContent = `${c.name}:`; // from other people: text, never markup
+      line.appendChild(document.createTextNode(` ${c.text}`));
     }
   }
 
@@ -698,6 +720,7 @@ export class UiSystem {
     this.matchBar.dispose();
     this.minimap.dispose();
     this.markers.dispose();
+    this.touch?.dispose();
     this.prompt.dispose();
     this.lobby.dispose();
     this.death.dispose();

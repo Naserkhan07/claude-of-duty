@@ -55,9 +55,6 @@ export class MaterialSystem {
     // Full 1024px crisp textures on medium/high/ultra; 512px on low only.
     this._quality = ctx?.config?.quality === 'low' ? 0.5 : 1;
     this._tryBuild();
-    if (this._forge) {
-      await this._forge.compileAll(Object.values(LIBRARY));
-    }
   }
 
   // ------------------------------------------------------------- internals --

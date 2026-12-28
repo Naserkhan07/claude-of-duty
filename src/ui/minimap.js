@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { el, clamp, clamp01, lerp } from './util.js';
 
-const BAKE = 256; // one-time top-down render resolution
+const BAKE = 512; // one-time top-down render resolution
 const CAM_Y = 26; // ortho camera height above y=0
 const NEAR = 0.1;
 const FAR = 34; // reaches 8m below y=0, so basements/slopes still register
@@ -67,6 +67,7 @@ export class Minimap {
   }
 
   reset() {
+    this.zone = null;
     this.bakeDone = false;
     this.bakeTries = 0;
     this.baked = null;
@@ -79,6 +80,9 @@ export class Minimap {
     this.bakeTries++;
     const wMeta = ctx.peek('world')?.mapMeta;
     if (wMeta?.zone && this.zoneTag) this.zoneTag.textContent = wMeta.zone;
+    this.span = wMeta?.minimapSpan ?? 190;
+    this.viewSpan = wMeta?.minimapView ?? 60;
+    this.scaleTag.textContent = `${this.viewSpan}M`;
     // The honest map first: real layout polygons. The depth bake below is the
     // fallback for a scene that has no world subsystem in it.
     if (this._buildVectorMap(ctx)) {
@@ -234,7 +238,8 @@ export class Minimap {
     // in and tile without seams.
     const STEP = 1.0;
     g.fillStyle = '#63717e';
-    for (let lz = -64; lz < 54; lz += STEP) {
+    if (world.mapArt) world.mapArt(g);
+    for (let lz = -64; lz < 54 && !world.mapArt; lz += STEP) {
       let run = -1;
       for (let lx = -44; lx <= 44 + STEP; lx += STEP) {
         const cxw = ox + lx * xx + (lz + STEP * 0.5) * zx;
@@ -503,6 +508,28 @@ export class Minimap {
       g.lineTo(S, Y);
     }
     g.stroke();
+
+    // battle-royale circles: current gas edge (orange) and next safe zone (white)
+    if (this.zone) {
+      const Z = this.zone;
+      const at = (x, z) => [(x - cx) * ppm + half, (z - cz) * ppm + half];
+      const [gx, gy] = at(Z.x, Z.z);
+      g.fillStyle = 'rgba(190,26,22,.42)';
+      g.beginPath();
+      g.rect(0, 0, S, S);
+      g.arc(gx, gy, Math.max(0, Z.r * ppm), 0, Math.PI * 2, true);
+      g.fill();
+      g.lineWidth = 2 * u;
+      g.strokeStyle = '#ff4a38';
+      g.beginPath();
+      g.arc(gx, gy, Math.max(0, Z.r * ppm), 0, Math.PI * 2);
+      g.stroke();
+      const [nx, ny] = at(Z.nx, Z.nz);
+      g.strokeStyle = 'rgba(255,255,255,.9)';
+      g.beginPath();
+      g.arc(nx, ny, Math.max(0, Z.nr * ppm), 0, Math.PI * 2);
+      g.stroke();
+    }
 
     // view cone
     const heading = ((s.heading ?? 0) * Math.PI) / 180;

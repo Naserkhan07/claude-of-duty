@@ -1,0 +1,61 @@
+"""Who the notebook makes: every operator in src/ai/roster.js, described from head to foot.
+All are this game's own characters. Rules from the generator's prompt guide: say what is there, never
+what is not; hands empty and open; hoods down or close to the head; nothing across the face that is thin."""
+LOOK = ("Full body character reference of {who}. {wear}. Tall, powerful, athletic adult build with broad shoulders, a deep chest, thick neck, "
+        "strong arms and solid legs, natural realistic human proportions, about seven and a half heads tall. Standing upright in a relaxed A-pose facing the camera, "
+        "arms angled down about 45 degrees with a clear gap from the body, empty open hands with palms facing down, feet shoulder width apart, calm expression. "
+        "Highly realistic modern military shooter game character, detailed worn fabric, stitched webbing, scuffed plastic and metal, real skin with pores, "
+        "soft even studio lighting, plain light grey background, whole figure from the top of the head to the soles of the boots in frame.")
+MAN, WOMAN = "a man in his thirties", "a woman in her thirties"
+PEOPLE = {  # most different from each other first, so a short session still gives a good spread
+ 'rook': (MAN + " with short brown hair and a trimmed beard", "Desert camouflage combat shirt and trousers, tan plate carrier with rifle magazine pouches, tan high-cut combat helmet with raised night vision goggles, shooting gloves, knee pads, brown boots"),
+ 'gravel': ("a heavily built man", "Dark grey combat uniform, black plate carrier loaded with pouches, bone-coloured rigid skull face mask over a black balaclava, large black headset, olive neck scarf, black gloves and boots"),
+ 'juniper': (WOMAN + " with dark hair tied back tightly", "Desert boonie hat, tan combat shirt with rolled sleeves, light brown chest rig with radio and map pouch, multi-pocket trousers, slim headset, tan boots"),
+ 'bulwark': ("a huge muscular man", "Full grey bomb-disposal style body armour with overlapping shoulder, chest, thigh and shin plates, heavy closed helmet with a wide dark visor, armoured gloves, black boots"),
+ 'halberd': (MAN + " with a strong jaw and a short grey beard", "Dark red beret, forest camouflage jacket, green plate carrier with radio, headset, brown gloves, dark boots"),
+ 'drover': ("a weathered man in his forties with a thick moustache", "Brown wide-brimmed felt hat, long brown leather duster coat open at the front, red neckerchief, leather bandolier of shotgun shells across the chest, belt with brass buckle, leather gloves, cowboy work boots"),
+ 'updraft': ("an athletic adult pilot", "White and grey full-face flight helmet with dark visor, grey urban camouflage flight suit, black harness and chest rig, armoured forearms, black boots"),
+ 'thicket': ("a sniper", "Green and brown ghillie jacket of dense short burlap strips, green face paint, close-fitting hood of the same material, green combat trousers, dark gloves and boots"),
+ 'vex': (MAN + " with dark eyes and black hair", "Dark red shemagh wrapped round the neck, tiger stripe camouflage jacket, brown leather chest rig, dark sunglasses pushed up on the head, brown gloves, worn brown boots"),
+ 'fathom': ("a salvage diver", "Antique copper diving helmet with round bolted glass windows, wide copper collar, thick tan canvas diving suit, leather harness, heavy work gloves, big weighted boots"),
+ 'magpie': (WOMAN + " with short violet hair", "Purple and black camouflage jacket, black half-face respirator with two round pink filters, slim black chest rig, fingerless gloves, black cargo trousers, white high-top sneakers"),
+ 'cobalt': ("a powerfully built man", "Blue armoured ballistic face mask, dark blue camouflage uniform, layered steel-blue shoulder plates, black plate carrier, dark gloves, black boots"),
+ 'frost': (WOMAN + " with blonde hair tied back", "White snow camouflage jacket and trousers, white combat helmet with orange ski goggles raised on it, grey plate carrier, thick white gloves, grey winter boots"),
+ 'quarantine': ("a tall man", "Tan leather plague doctor mask with a long curved beak and round brass-rimmed red lenses, black flat wide-brimmed hat, long black coat, leather belt with glass vials in loops, black gloves, black boots"),
+ 'arclight': ("a stocky man", "Steel welding mask with a dark green window, heavy brown leather apron over a blue work jacket, bandolier of tools, thick leather welding gauntlets, steel-toed boots"),
+ 'tally': ("a slim athletic adult", "Smooth glossy black full-face mask with green glowing sound wave lines, dark navy tactical hoodie with the hood down, black plate carrier, big headset, black gloves and boots"),
+ 'kickstart': (WOMAN + " stunt rider", "Black full-face motorcycle helmet with a yellow crest, bright yellow and black armoured riding suit, black shoulder pads, black riding gloves, black riding boots"),
+ 'sable': (WOMAN + " with short black hair", "Olive beret, tan double-breasted trench coat to the knee with belt, dark turtleneck, black trousers, black leather gloves, black boots"),
+ 'wicker': ("a lean muscular man", "Wide conical straw hat, dark red cloth wrapped over the lower face, dark grey wrapped tunic, brown leather chest guard, wrapped forearms, dark loose trousers bound at the shins, black boots"),
+ 'geiger': ("a hazard specialist", "Green rubber gas mask with round lenses and a side filter, camouflage chemical protection suit with a snug hood, leather harness with a small gauge, thick rubber gloves, tall rubber boots"),
+ 'slag': ("a huge muscular man", "Dark steel welding mask, heavy burnt-orange painted armour plates on shoulders, chest and shins over a rust-coloured camouflage uniform, thick gloves, steel-toed boots"),
+ 'tine': ("a rugged hunter", "Bone-coloured rigid skull mask, short dark green wool cloak over the shoulders, forest camouflage jacket and trousers, brown chest rig, leather gloves, brown boots"),
+ 'undertow': ("a combat diver", "Black and dark teal wetsuit with armoured panels, full-face diving mask, slim rebreather vest on the chest, utility belt, black gloves, black dive boots"),
+ 'saffron': (WOMAN + " with brown skin and dark hair in a tight bun", "Mustard yellow cap, mustard bandana round the neck, green pixel camouflage shirt, green plate carrier, clear shooting glasses, tan gloves, brown boots"),
+ 'palisade': ("a massive riot officer", "Black riot helmet with a raised clear visor, black ballistic face mask, dark blue-grey riot armour on chest, shoulders, arms and shins, black gloves, black boots"),
+ 'onyx': (MAN + " with dark skin", "All-black combat uniform, black high-cut helmet with raised night vision goggles, black plate carrier with breaching tools in pouches, black gloves, black boots"),
+ 'marsh': (MAN + " with red hair and a full beard", "Forest camouflage uniform, green helmet with netting, olive scarf, green chest rig, green gloves, brown boots"),
+ 'p9': (WOMAN + " with short dark hair", "Grey urban pixel camouflage uniform, grey helmet, slim glowing blue eye visor, dark grey plate carrier, grey gloves, black boots"),
+ 'bone': ("a powerfully built man", "Bone-coloured rigid skull mask, black combat helmet, black uniform, black plate carrier with worn white edges, black gloves, black boots"),
+ 'hairpin': (WOMAN, "Glossy red full-face motorcycle helmet with dark visor, fitted black leather racing jacket with red stripes, black armoured riding trousers, black gloves, black riding boots"),
+ 'static': (MAN + " with glasses and a short beard", "Olive cap, big headset, green pixel camouflage jacket, green chest rig with radios and cables tucked in, tan gloves, brown boots"),
+ 'mule': ("a very broad man with a big beard", "Olive knitted beanie, desert camouflage shirt with rolled sleeves over thick forearms, tan plate carrier with tool pouches, tan gloves, tan boots"),
+ 'dune': (MAN + " with sun-browned skin", "Sand-coloured desert scarf wrapped round head and neck, amber goggles, loose sand-coloured jacket, brown leather belts and pouches, sand trousers, brown boots"),
+ 'bomber': (WOMAN + " pilot with brown hair tied back", "Olive bomber jacket with sheepskin collar, white silk scarf, olive flight trousers with thigh pockets, brown leather gloves, black boots"),
+ 'redline': (MAN + " with a shaved head", "Red tracksuit jacket with white piping under a small black armour vest, black sunglasses, red cap, black gloves, red track trousers, white sneakers"),
+ 'cinder': ("a demolitions expert", "Black gas mask with one side filter, rust-coloured camouflage jacket, dark brown plate carrier with charge pouches, burnt leather gloves, dark boots"),
+ 'neon': (MAN + " with bleached hair", "Glowing magenta visor glasses, black and purple techwear jacket with straps, slim purple chest rig, black cargo trousers, black gloves, black high-top boots"),
+ 'hollow': ("a lean man", "Black balaclava printed with a white skull, black tactical hoodie with the hood down, black chest rig, black cargo trousers, black gloves, black boots"),
+ 'bramble': ("a trooper", "Green spotted woodland camouflage uniform, steel helmet with cloth cover, olive webbing with ammunition pouches, black gas mask, olive gloves, black boots"),
+ 'drizzle': (WOMAN + " with a sharp gaze", "Dark grey waterproof hooded coat with the hood down, black neck gaiter, black harness with small pouches, dark grey trousers, black gloves, black boots"),
+ 'drift': ("an arctic sniper", "White and pale grey ghillie jacket of dense short strips, close-fitting white hood, blue ski goggles, white trousers, white gloves, grey winter boots"),
+ 'crucible': ("a huge muscular man", "Rust-brown heavy armour plates on shoulders, chest, thighs and shins, closed heavy helmet with a dark visor, dark brown uniform, armoured gloves, dark boots"),
+ 'lantern': (MAN + " with a dirty face", "Brown helmet with a head lamp, brown neck gaiter, green spotted camouflage uniform, leather webbing, knee pads, brown gloves, muddy boots"),
+ 'lattice': (WOMAN + " with a short dark ponytail", "Black beanie, dark grey fitted jumpsuit, slim yellow and steel exoskeleton braces along the arms and legs, black chest harness, black gloves, black boots"),
+ 'reed': (MAN + " with green and black face paint", "Olive boonie hat, tiger stripe camouflage shirt and trousers, olive scarf, green chest rig, olive gloves, dark boots"),
+ 'ashfall': ("a tall man", "Off-white ballistic face mask, short dark grey cloak over the shoulders, black uniform, black plate carrier, black gloves, black boots"),
+ 'pilgrim': ("a wanderer", "Pale wide conical straw hat, dark half-face respirator, short light grey cloak, white and grey snow camouflage clothing, grey wrapped forearms, grey boots"),
+ 'tripwire': (WOMAN + " saboteur", "Glossy black full-face mask with red glowing lines, red and black camouflage jacket, dark brown bandolier of small tubes across the chest, black gloves, black boots"),
+ 'kiln': ("a raider", "Scorched brown gas mask, short rust-red cloak over the shoulders, brown camouflage jacket and trousers, dark leather belts, leather gloves, dark boots"),
+ 'gantry': ("a huge dock worker", "Yellow industrial armoured helmet with a dark visor, layered yellow shoulder plates, olive work overalls, steel exoskeleton braces along the legs, thick work gloves, steel-toed boots"),
+}

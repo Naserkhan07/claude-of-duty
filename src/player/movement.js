@@ -239,6 +239,7 @@ export class Movement {
     const c = this.character;
     if (!c) return;
     const cmd = this.cmd;
+    cmd.crouchHeld = this._prevHeld.crouch;
 
     // A rendered frame contains 0..N fixed steps but only ever *one* key press.
     // Edge flags are therefore consumed by the first substep of the frame; the
@@ -293,8 +294,10 @@ export class Movement {
     }
     const forwardIntent = rawInput > 1e-4 ? my / rawInput : 0;
 
+    if (this._swim(h, wish, wishLen, cmd, forwardIntent)) return;
+
     // ---- discrete decisions, in priority order --------------------------
-    this._updateStance(cmd, rawInput);
+    if (!this._updateDive(cmd)) this._updateStance(cmd, rawInput);
     this._updateSprint(cmd, rawInput, forwardIntent);
     this._updateSlide(cmd, h, wish, wishLen);
     const jumped = this._updateJump(cmd);
@@ -394,6 +397,88 @@ export class Movement {
       this.stance = this.stanceWant;
     }
     // else: blocked by a ceiling — keep asking every step until it clears.
+  }
+
+  /* ==================================================================== */
+  /* dive to the ground, and swimming                                     */
+  /* ==================================================================== */
+
+  /** Prone out of a sprint: a leap that ends lying down. True while it has the body. */
+  _updateDive(cmd) {
+    const c = this.character;
+    if (!this.diving) {
+      if (!cmd.pronePressed || !this.sprinting || !c.grounded || this.sliding) return false;
+      const v = this.velocity;
+      const k = MOVE.dive.speed / Math.max(1, Math.hypot(v.x, v.z));
+      v.x *= k; v.z *= k; v.y = MOVE.dive.up;
+      this.diving = true;
+      this._diveTime = 0;
+      this.stance = this.stanceWant = 'prone';
+      c.height = STANCE.prone.height;
+      c.stepHeight = STANCE.prone.stepHeight;
+      c.grounded = this.grounded = false;
+      this._coyote = 0;
+      this.jumped = true;
+      return true;
+    }
+    this._diveTime += this.ctx.time.fixed;
+    if (c.grounded && this._diveTime > 0.12) this._diveDown = (this._diveDown ?? 0) + this.ctx.time.fixed;
+    // stay down until the sprint key is let go, or it would stand you straight up again
+    if ((this._diveDown > 0.35 && !cmd.sprintHeld) || this._diveDown > 1.2 || (cmd.jump && this._diveDown > 0.2)) {
+      this.diving = false;
+      this._diveDown = 0;
+    }
+    return this.diving;
+  }
+
+  /** In water too deep to stand in. Look where you want to go; jump rises, crouch sinks. */
+  _swim(h, wish, wishLen, cmd, forwardIntent) {
+    const c = this.character;
+    const top = this.ctx.peek('world')?.waterAt?.(c.position.x, c.position.z) ?? -Infinity;
+    const S = MOVE.swim, depth = top - c.position.y;
+    if (depth < (this.swimming ? S.leave : S.enter) || (this.swimming && c.grounded && depth < S.enter)) {
+      this.swimming = false;
+      return false;
+    }
+    const v = this.velocity;
+    if (!this.swimming) {
+      this.swimming = true;
+      this.sliding = this.diving = this.sprinting = this.tacticalSprint = false;
+      this.stance = this.stanceWant = 'stand';
+      c.height = STANCE.stand.height;
+      c.stepHeight = STANCE.stand.stepHeight;
+      this.ctx.events.emit('player:splash', { position: this.position, speed: Math.abs(v.y) });
+    }
+    const fast = cmd.sprintHeld && forwardIntent > 0.3 ? S.sprint : S.speed;
+    const ahead = wishLen * forwardIntent, look = Math.sin(this.pitch) * ahead * fast;
+    const level = wishLen * fast * (1 - Math.abs(Math.sin(this.pitch) * forwardIntent) * 0.8);
+    // left alone, the body comes up until the eyes are clear
+    let up = Math.max(-1.2, Math.min(depth > S.float + 0.3 ? S.rise * 0.45 : S.rise, (depth - S.float) * 3));
+    if (cmd.jumpHeld) up = Math.min(S.rise, Math.max(up, (depth - S.float + 0.12) * 5));
+    else if (cmd.crouchHeld) up = -S.rise;
+    else if (look < -0.4 || (depth > S.float + 0.3 && Math.abs(look) > 0.4)) up = depth <= S.float ? Math.min(0, look) : look;
+    const k = 1 - Math.exp(-h * 4.5);
+    v.x += (wish.x * level - v.x) * k;
+    v.z += (wish.z * level - v.z) * k;
+    v.y += (up - v.y) * k;
+    c.grounded = false;
+    this.probe.fromWater = true;
+    const out = depth < S.float + 0.35 && (cmd.jumpHeld || wishLen > 0.5) && this._tryLedge(h, wish, wishLen, { ...cmd, jumpHeld: true, jump: true }, forwardIntent);
+    this.probe.fromWater = false;
+    if (out) {
+      this.swimming = false;
+      this._publish();
+      return true;
+    }
+    c.velocity.x = v.x; c.velocity.y = v.y; c.velocity.z = v.z;
+    c.move(v.x * h, v.y * h, v.z * h);
+    v.x = c.velocity.x; v.y = c.velocity.y; v.z = c.velocity.z;
+    this.wasGrounded = this.grounded = true; // no fall, no landing
+    this.airTime = 0;
+    this._updateLean(h, { leanL: false, leanR: false });
+    this._setState('swim');
+    this._publish();
+    return true;
   }
 
   /* ==================================================================== */
@@ -617,13 +702,13 @@ export class Movement {
   targetSpeed() {
     let base;
     if (this.sprinting) {
-      base = this.tacticalSprint ? MOVE.tacSprintSpeed : MOVE.sprintSpeed;
+      base = (this.tacticalSprint ? MOVE.tacSprintSpeed : MOVE.sprintSpeed) * (this.sprintMul ?? 1);
     } else {
       base = STANCE[this.stance].speed;
       base *= lerp(1, MOVE.adsScale, clamp01(this.adsAmount));
     }
     base *= lerp(1, 0.6, clamp01(Math.abs(this.leanAmount)));
-    return base;
+    return base * (this.gunMul ?? 1);
   }
 
   _accelerateGround(h, wish, wishLen, rawInput) {
@@ -959,6 +1044,8 @@ export class Movement {
     if (!this.character) return;
     this.mantleMotion.end();
     this.sliding = false;
+    this.swimming = this.diving = false;
+    this._diveDown = 0;
     this.sprinting = false;
     this.tacticalSprint = false;
     this.stance = 'stand';

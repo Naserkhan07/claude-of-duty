@@ -10,8 +10,8 @@
 
 import * as THREE from 'three';
 import { Rng } from '../core/rng.js';
-import { SoldierMaterials } from './textures.js';
-import { buildSoldier, VARIANTS } from './soldier.js';
+import { OperatorKit } from './operators.js';
+import { ROSTER } from './roster.js';
 import { RIG } from './rig.js';
 import { Animator } from './animator.js';
 
@@ -54,61 +54,65 @@ const envScene = new THREE.Scene();
 const pmrem = new THREE.PMREMGenerator(renderer);
 const env = pmrem.fromScene(envScene, 0.04).texture;
 scene.environment = env;
-scene.background = new THREE.Color(0x1b1f24);
+scene.environmentIntensity = 0.55;
+{
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const g = c.getContext('2d');
+  const f = g.createRadialGradient(128, 110, 10, 128, 128, 190);
+  f.addColorStop(0, '#2a323c');
+  f.addColorStop(0.55, '#12161b');
+  f.addColorStop(1, '#050608');
+  g.fillStyle = f;
+  g.fillRect(0, 0, 256, 256);
+  scene.background = new THREE.CanvasTexture(c);
+  scene.background.colorSpace = THREE.SRGBColorSpace;
+}
 
 /* ---- key / fill / rim ---- */
 const key = new THREE.DirectionalLight(0xfff3e0, 3.1);
 key.position.set(-3.2, 4.4, 2.6);
-key.castShadow = true;
-key.shadow.mapSize.set(2048, 2048);
-key.shadow.camera.left = -1.6;
-key.shadow.camera.right = 1.6;
-key.shadow.camera.top = 2.4;
-key.shadow.camera.bottom = -0.2;
-key.shadow.bias = -0.0006;
 scene.add(key);
-const rim = new THREE.DirectionalLight(0x9fc4ff, 1.1);
-rim.position.set(2.6, 2.0, -3.4);
+const rim = new THREE.DirectionalLight(0xcfe0ff, 2.6);
+rim.position.set(2.6, 2.4, -3.0);
 scene.add(rim);
-scene.add(new THREE.HemisphereLight(0x9ab4d0, 0x2a231b, 0.55));
+const rim2 = new THREE.DirectionalLight(0xcfe0ff, 1.2);
+rim2.position.set(-3.0, 1.6, -2.6);
+scene.add(rim2);
+scene.add(new THREE.HemisphereLight(0xc4d2e4, 0x5a5048, 1.6));
 
 /* ---- ground ---- */
 {
   const g = new THREE.CircleGeometry(6, 48).rotateX(-Math.PI / 2);
-  const m = new THREE.MeshStandardMaterial({ color: 0x2a2723, roughness: 0.95, metalness: 0 });
+  const m = new THREE.MeshStandardMaterial({ color: 0x0e0e0f, roughness: 0.9, metalness: 0 });
   const mesh = new THREE.Mesh(g, m);
-  mesh.receiveShadow = true;
   scene.add(mesh);
 }
 
 /* ---- characters ---- */
 const rng = new Rng(0xa11ce);
-const materials = new SoldierMaterials(rng.fork(), {
-  size: 512,
-  anisotropy: 8,
-  camo: ['arid', 'woodland', 'urban'],
-});
+const kit = await new OperatorKit().load('high');
 
 const view = q.get('view') ?? 'front';
-const variantName = q.get('variant') ?? 'vanguard';
-const names = view === 'line' ? Object.keys(VARIANTS) : [variantName];
+const variantName = q.get('variant') ?? 'rook';
+const names = view === 'line' ? (q.get('variant') ?? Object.keys(ROSTER).join()).split(',') : [variantName];
 const actors = [];
 
+await kit.want(names);
 for (let i = 0; i < names.length; i++) {
-  const def = buildSoldier(names[i], { rng: rng.fork(), materials });
+  const def = kit.build(names[i]);
   const { bones, skeleton, root } = RIG.createSkeleton();
-  const mesh = new THREE.SkinnedMesh(def.geometry, def.materials);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
+  const mesh = new THREE.SkinnedMesh(q.get('lod') ? def.far : def.geometry, def.materials);
   const group = new THREE.Group();
   group.add(root);
   group.add(mesh);
   mesh.bind(skeleton);
-  group.position.x = (i - (names.length - 1) / 2) * 1.15;
+  OperatorKit.fit(skeleton, def);
+  group.position.x = (i - (names.length - 1) / 2) * 0.82;
   scene.add(group);
-  const animator = new Animator(RIG, bones, { rng: rng.fork() });
+  const animator = new Animator(RIG, bones, { rng: rng.fork(), weapon: def.weapon });
   actors.push({ group, mesh, bones, animator, def });
-  console.info(`[preview] ${names[i]} ${def.stats.triangles} tris ${def.stats.vertices} verts`);
+  console.info(`[preview] ${names[i]} ${def.stats.triangles}/${def.stats.far} tris ${def.stats.vertices} verts`);
 }
 
 /* ---- camera framing ---- */
@@ -117,9 +121,13 @@ const VIEWS = {
   three: { pos: [1.85, 1.25, 2.45], look: [0, 1.02, 0], fov: 34 },
   back: { pos: [0.1, 1.15, -3.0], look: [0, 1.02, 0], fov: 34 },
   face: { pos: [0.34, 1.68, 0.86], look: [0, 1.62, 0.02], fov: 24 },
+  eyes: { pos: [0.05, 1.652, 0.5], look: [0, 1.648, 0.1], fov: 20 },
   gear: { pos: [0.55, 1.32, 1.25], look: [0, 1.26, 0.05], fov: 30 },
+  grip: { pos: [0.75, 1.5, 0.95], look: [0, 1.4, 0.32], fov: 26 },   // supporting hand
+  gripr: { pos: [-0.85, 1.5, 0.6], look: [-0.05, 1.38, 0.25], fov: 26 }, // trigger hand
+  gripu: { pos: [0.35, 0.85, 1.0], look: [-0.05, 1.38, 0.28], fov: 28 }, // from below
   legs: { pos: [0.7, 0.55, 1.5], look: [0, 0.5, 0], fov: 32 },
-  line: { pos: [0, 1.25, 4.6], look: [0, 1.05, 0], fov: 40 },
+  line: { pos: [-0.9, 1.35, 4.1], look: [0, 0.98, 0], fov: 32 },
   // 25 m at the game's on-screen scale: a 1.75 m man subtends 4.0 deg, which in
   // a 1600 px frame at 30 deg vertical fov is ~215 px tall — exactly his
   // footprint in the `combat` shot. This is the view that proves the camo macro

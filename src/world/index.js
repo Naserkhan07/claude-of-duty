@@ -1,43 +1,28 @@
 import * as THREE from 'three';
 import { Assembler } from './builder.js';
-import { BUILDINGS, STREET, SET_PIECES, GATE } from './layout.js';
+import { City } from './city.js';
+import { Tufts } from './tufts.js';
+import { loadDecals } from './decals.js';
+import { loadGround, loadWorldPacks, loadWorldSurfaces, partGeometry, sharedWorldMaterial } from '../materials/world.js';
+import { WIND, loadFoliage } from '../materials/foliage.js';
+import { Rng } from '../core/rng.js';
 import { MAPS, getMapMeta, buildCustomMap } from './maps.js';
-import { buildGround } from './ground.js';
-import { buildBuilding, collapseRoof } from './buildings.js';
-import { registerProps } from './props.js';
-import {
-  registerDressingProps,
-  dressStreet,
-  dressBuildings,
-  scatterDebris,
-  buildGate,
-  buildPerimeter,
-  groundY,
-  isOpen,
-} from './dressing.js';
 
 /**
  * WORLD — level geometry, the modular building kit, props, set dressing and
  * static collision.
  *
- * A ~120 x 120 m Middle-Eastern market street: one main street with a plaza,
- * flanking alleys, eighteen buildings (three of them enterable and furnished
- * across multiple floors), an arched gate closing the vista, and several
- * thousand props. Nothing is loaded from disk — every vertex is generated here.
+ * Every wall bay, prop, tree and sign is modelled in Blender (tools/blender) and
+ * loaded from public/models; this puts them together and keeps them fast.
  *
  * HOW IT FITS TOGETHER
- *   layout.js     the map: footprints, facade programmes, set-piece positions
- *   util.js       geometry toolkit (chamfered boxes, wall panels with real
- *                 holes, cloth grids, catenary tubes, rocks) + vertex masks
- *   kit.js        the modular building kit (facades, windows, doors, balconies,
- *                 stairs, awnings, parapets, drainpipes, damage)
- *   buildings.js  assembles a building from a footprint + a facade programme
- *   interiors.js  furnishes rooms so an interior screenshot is worth taking
- *   props.js      the instanced prop library
- *   dressing.js   places the hundreds of props, cables, laundry and debris
- *   ground.js     terrain, road camber, kerbs, pavement slabs, sand drifts
- *   builder.js    the Assembler: merges statics, batches instances, authors
- *                 collision proxies, bakes the level->world transform
+ *   maps.js, market.js, warzone.js   the five maps: what stands where
+ *   landmarks.js, terrain.js         big sets and the hills of the large map
+ *   city.js       builds houses from wall bays, furnishes rooms, places props,
+ *                 cables and trees, and merges it all per building and cell
+ *   decals.js     signs, cracks, stains and litter
+ *   tufts.js      the grass that travels with the player
+ *   builder.js    the Assembler: batches, collision proxies, culling
  *
  * PUBLIC API — `const world = ctx.get('world')`
  *   world.root                THREE.Group holding everything
@@ -54,15 +39,6 @@ import {
  */
 
 /**
- * LEVEL -> WORLD. The street is authored down -Z; this yaw puts it on the axis
- * the canonical hero/sunset cameras look along, with the market in the near
- * third of the frame and the gate closing the far end.
- */
-const LEVEL_YAW = 0.5877;
-const LEVEL_TX = 0.9;
-const LEVEL_TZ = 1.34;
-
-/**
  * How many zero-intensity "ballast" point lights the world parks in the scene to
  * hold `numPointLights` — and therefore the shader permutation — constant. See
  * `_addBallast()`. Must be at least the worst-case number of practicals that can
@@ -71,20 +47,9 @@ const LEVEL_TZ = 1.34;
  */
 const LIGHT_SLOTS = 10;
 
-/** Spawn points in LEVEL space: [x, z, yaw, tag]. */
-const SPAWNS = [
-  [0.4, 22.5, Math.PI, 'north street'],
-  [-2.4, 30.0, Math.PI, 'north plaza'],
-  [3.6, 5.0, Math.PI, 'market'],
-  [-3.4, -12.0, 0, 'mid street'],
-  [2.6, -32.0, 0, 'south street'],
-  [-1.0, -39.0, 0, 'gate'],
-  [10.5, 4.6, -Math.PI / 2, 'east alley'],
-  [-9.0, -10.2, Math.PI / 2, 'west alley'],
-];
-
 export class WorldSystem {
   static id = 'world';
+  static MAPS = MAPS;
   static deps = ['materials', 'physics'];
 
   async init(ctx) {
@@ -95,39 +60,32 @@ export class WorldSystem {
     this._boxTmp = new THREE.Box3();
     this._cVec = new THREE.Vector3();
     this._sVec = new THREE.Vector3();
-    this._groundHeightFn = (x, z) => groundY(x, z);
-    this._isOpenFn = (x, z, m) => isOpen(x, z, m);
+    this._groundHeightFn = () => 0;
+    this._isOpenFn = () => true;
 
     ctx.get('materials').setGroundLevel?.(0);
     await this._buildMap(ctx.config.map ?? 'market');
   }
 
-  _specToWorldBox(A, { x, y = 0, z, w, d, h, ry = 0 }, shrink = 0.6) {
-    const ww = Math.max(0.2, w - shrink * 2);
-    const dd = Math.max(0.2, d - shrink * 2);
-    const hh = Math.max(0.4, h - 0.45);
-    const b = new THREE.Box3();
-    const m = new THREE.Matrix4().compose(
-      new THREE.Vector3(x, y + hh * 0.5, z),
-      new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ry),
-      new THREE.Vector3(ww, hh, dd)
-    );
-    m.premultiply(A.xform);
-    b.min.set(-0.5, -0.5, -0.5);
-    b.max.set(0.5, 0.5, 0.5);
-    b.applyMatrix4(m);
-    return b;
+  /** Occluder spec (LEVEL space) -> world-space yawed box, pulled inside the wall. */
+  _specToOccluder(A, { x, y = 0, z, w, d, h, ry = 0, shrink = 0.6, top = 0.45 }) {
+    const inset = (v) => Math.max(0.04, v * 0.5 - shrink);
+    const hh = Math.max(0.2, h - top) * 0.5;
+    const c = A.toWorld(x, y + hh, z);
+    return { x: c.x, y: c.y, z: c.z, hx: inset(w), hy: hh, hz: inset(d), yaw: ry + (A.ry ?? 0) };
   }
 
   async _buildMap(mapId) {
     const ctx = this.ctx;
-    const rng = this.rng.fork();
+    // seeded by name: the same map on every launch and for everyone in a room
+    const rng = new Rng([...getMapMeta(mapId).id].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619), 2166136261));
     const materials = ctx.get('materials');
     const physics = ctx.peek('physics');
     const render = ctx.peek('render');
     const meta = getMapMeta(mapId);
     this.mapId = meta.id;
     this.mapMeta = meta;
+    this.lootPoints = [];
     ctx.config.map = meta.id;
 
     this.root = new THREE.Group();
@@ -136,69 +94,43 @@ export class WorldSystem {
     ctx.scene.add(this.root);
 
     const t0 = performance.now();
-    const A = new Assembler({ materials, rng, render });
+    const A = new Assembler({ materials, rng, render, cell: meta.cell, splitTris: meta.splitTris });
     this.A = A;
+    A.mapId = meta.id;
     A.setTransform(meta.yaw, meta.tx, meta.tz);
 
-    // 1. prototypes first: the level references them by id while it builds
-    registerProps(A, rng);
-    registerDressingProps(A, rng);
+    const [parts] = await Promise.all([loadWorldPacks(), loadWorldSurfaces(), loadFoliage(), loadDecals(), loadGround(meta.id)]);
+    this.parts = parts;
+    const city = new City(A, parts, { cell: 40, near: meta.near ?? 40, lod: ctx.config.q.worldLod ?? 1 });
 
-    const custom = buildCustomMap(meta.id, A, rng);
-    let occSpecs = [];
-    let rawSpawns = SPAWNS;
-    let rawBounds = new THREE.Box3(new THREE.Vector3(-62, -2, -62), new THREE.Vector3(62, 26, 62));
+    const custom = buildCustomMap(meta.id, A, rng, city);
+    const occSpecs = custom.occSpecs;
+    this.buildings = custom.infos;
+    this.lootPoints = (custom.loot ?? []).map(([x, z, y = 0]) => A.toWorld(x, y + 0.05, z));
+    this._groundHeightFn = custom.groundHeight;
+    this._isOpenFn = custom.isOpen;
+    this._waterFn = custom.waterAt ?? null;
+    this.mapArt = custom.mapArt ?? null;
+    this.pads = custom.pads ?? [];
+    this.vehicleSpots = custom.vehicleSpots ?? [];
+    this.water = custom.water ?? null;
+    this._addRotors(custom.hubs ?? []);
+    this._addBallast();
 
-    if (custom) {
-      this.buildings = custom.infos;
-      occSpecs = custom.occSpecs;
-      rawSpawns = custom.spawns;
-      rawBounds = custom.bounds;
-      this._groundHeightFn = custom.groundHeight;
-      this._isOpenFn = custom.isOpen;
-      this.bulbs = [];
-      this.lamps = [];
-      this.lampLens = A.mat('lamp_lens');
-      this._lampMix = -1;
-      this._addBallast();
-    } else {
-      // 2. ground, then the shells, then what people put in and on them (Karkh Market)
-      buildGround(A, rng);
-      const infos = [];
-      for (const spec of BUILDINGS) {
-        const info = buildBuilding(A, rng, spec);
-        infos.push(info);
-        if (spec.collapse) {
-          collapseRoof(A, rng, spec, info, {
-            x: spec.x + rng.range(-2, 2),
-            z: spec.z + rng.range(-2, 2),
-          });
-        }
-        if (!spec.enterable && !spec.ruin) {
-          occSpecs.push({ x: spec.x, y: 0, z: spec.z, w: spec.w, d: spec.d, h: info.h });
-        }
-      }
-      occSpecs.push(
-        { x: (GATE.xL0 + GATE.xL1) * 0.5, y: 0, z: GATE.z, w: GATE.xL1 - GATE.xL0, d: GATE.depth, h: GATE.hL },
-        { x: (GATE.xR0 + GATE.xR1) * 0.5, y: 0, z: GATE.z, w: GATE.xR1 - GATE.xR0, d: GATE.depth, h: GATE.hR }
-      );
-      this.buildings = infos;
-      this._groundHeightFn = (x, z) => groundY(x, z);
-      this._isOpenFn = (x, z, m) => isOpen(x, z, m);
-
-      buildGate(A, rng);
-      buildPerimeter(A, rng);
-      dressStreet(A, rng);
-      dressBuildings(A, rng, infos);
-      scatterDebris(A, rng);
-      this._addLights(A);
+    if (custom.weights) {
+      const at = custom.weights.userData.at;
+      this.tufts = new Tufts({
+        parts, xform: A.xform, height: custom.groundHeight, reach: ctx.config.q.grassReach ?? 4, per: ctx.config.q.grassPerCell ?? 22,
+        free: (x, z) => !custom.infos.some(({ spec: b }) => Math.abs(x - b.x) < b.w / 2 && Math.abs(z - b.z) < b.d / 2),
+        cover: custom.cover ?? ((x, z) => { const k = (1 - at(x, z, 1)) * (1 - at(x, z, 2)) * (1 - at(x, z, 3)); const d = at(x, z, 0); return [k * (1 - d), k * (0.25 + 0.5 * (1 - d))]; }),
+      });
+      this.root.add(this.tufts.root);
     }
 
     A.finalize(this.root, physics);
     A.releaseCache();
 
-    // Upload solid building/container wall occluders into Rust WASM (conservative shrink avoids corner pop)
-    const occBoxes = occSpecs.map((s) => this._specToWorldBox(A, s, 0.6));
+    const occBoxes = occSpecs.map((s) => this._specToOccluder(A, s));
     A.setOccluders(occBoxes);
 
     // Crisp background horizon fade-out & tight camera far plane (keeps foreground 100% sharp)
@@ -210,18 +142,22 @@ export class WorldSystem {
       ctx.scene.fog.near = meta.fogNear;
       ctx.scene.fog.far = meta.fogFar;
     }
-    if (ctx.camera && ctx.camera.far !== meta.maxViewDist + 24) {
-      ctx.camera.far = meta.maxViewDist + 24;
+    const far = meta.far ?? meta.maxViewDist + 24;
+    if (ctx.camera && ctx.camera.far !== far) {
+      ctx.camera.far = far;
       ctx.camera.updateProjectionMatrix();
     }
 
+    const rs = ctx.peek('render')?.settings;
+    if (rs) rs.skyFill = (this._skyFill ??= rs.skyFill) * (meta.skyFill ?? 1);
+
     this._inv.copy(A.xform).invert();
-    this.spawnPoints = rawSpawns.map(([x, z, yaw, tag]) => ({
+    this.spawnPoints = custom.spawns.map(([x, z, yaw, tag]) => ({
       position: A.toWorld(x, 0, z),
       yaw: yaw + meta.yaw,
       tag,
     }));
-    this.bounds = rawBounds.clone().applyMatrix4(A.xform);
+    this.bounds = custom.bounds.clone().applyMatrix4(A.xform);
     this.stats = A.stats;
 
     const ms = performance.now() - t0;
@@ -240,8 +176,6 @@ export class WorldSystem {
     const render = ctx.peek('render');
 
     for (const h of this.A?.handles ?? []) physics?.removeStatic?.(h);
-    for (const l of this.bulbs ?? []) render?.removeLight?.(l);
-    for (const l of this.lamps ?? []) render?.removeLight?.(l);
     for (const l of this.A?.lights ?? []) render?.removeLight?.(l.light);
     this.dispose();
 
@@ -255,41 +189,23 @@ export class WorldSystem {
     return meta;
   }
 
-  // ----------------------------------------------------------------- lights --
-  /**
-   * Punctual lights the world owns: the bare bulbs inside the enterable
-   * buildings (what makes an interior read as lived-in against cool skylight)
-   * and the street lamps, which only draw power after dusk.
-   */
-  _addLights(A) {
-    this.bulbs = [];
-    this.lamps = [];
-
-    for (const b of A.interiorLights.slice(0, 20)) {
-      // A bare 60 W bulb in an unlit room: the only thing separating an interior
-      // from a black hole, so it has to actually carry the room.
-      // Intensity is re-driven every update() off the solar altitude; this is
-      // the daylight value so a frame captured before the first update is right.
-      const l = new THREE.PointLight(0xffc07a, 5, 13, 2);
-      l.position.set(b.x, b.y, b.z);
-      l.castShadow = false;
-      A.light(l, { range: 13, priority: 2 });
-      this.bulbs.push(l);
+  /** Wind turbine rotors: the only moving scenery, so they stay out of the batches. */
+  _addRotors(hubs) {
+    this.rotors = [];
+    if (!hubs.length) return;
+    const geo = partGeometry(this.parts.get('rotor'));
+    const mat = sharedWorldMaterial();
+    for (const [x, y, z] of hubs) {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.scale.setScalar(1.3);
+      m.userData.collision = false;
+      this.root.add(m);
+      this.rotors.push(m);
     }
-
-    for (const p of A.lampAnchors) {
-      const l = new THREE.PointLight(0xffb765, 0, 22, 2);
-      l.position.set(p.x, p.y - 0.12, p.z);
-      l.castShadow = false;
-      A.light(l, { range: 22, priority: 3 });
-      this.lamps.push(l);
-    }
-    this.lampLens = A.mat('lamp_lens');
-    this._lampMix = -1;
-
-    this._addBallast();
   }
 
+  // ----------------------------------------------------------------- lights --
   /**
    * BALLAST — hold the scene's point-light COUNT constant.
    *
@@ -411,28 +327,36 @@ export class WorldSystem {
 
   // ---------------------------------------------------------------- runtime --
   update(dt, ctx) {
-    // Distance LOD for the scatter clouds: one bounding-sphere test per batch.
-    this.A?.updateLod(ctx.camera, this._maxViewDist ?? 112);
-
-    // Street lamps come on as the sun goes down, driven by the sky's real solar
-    // altitude rather than a timer, so it is right at any time of day.
-    const sky = this._sky ?? (this._sky = ctx.peek('sky'));
-    const alt = sky?.sunAltitude ?? 0.6;
-    const mix = 1 - Math.min(1, Math.max(0, (alt + 0.05) / 0.16));
-    if (Math.abs(mix - this._lampMix) > 0.01) {
-      this._lampMix = mix;
-      for (let i = 0; i < this.lamps.length; i++) this.lamps[i].intensity = 14 * mix;
-      if (this.lampLens) this.lampLens.emissiveIntensity = 9 * mix;
-      // Bulbs stay on around the clock — but a 60 W bulb is NOT competitive with
-      // daylight, and running it at night strength at noon is what made every
-      // interior read as pure tungsten (B-R -93) and sit level with the sunlit
-      // street instead of 1.5-2.5 stops under it. Gate the bulb on solar
-      // altitude: a weak practical by day, the room's only light after dark.
-      for (let i = 0; i < this.bulbs.length; i++) this.bulbs[i].intensity = 5 + 17 * mix;
+    WIND.value += dt;
+    for (const r of this.rotors ?? []) r.rotation.z += dt * 0.7;
+    if (this.water) {
+      const o = this.water.normalMap.offset;
+      o.x = (o.x + dt * 0.012) % 1;
+      o.y = (o.y + dt * 0.019) % 1;
     }
   }
 
+  /**
+   * See further from the air. `k` 0 is the map's own ground-level range, 1 the
+   * view from the transport plane; the haze and the far plane move together.
+   */
+  setAltitudeView(k) {
+    const m = this.mapMeta;
+    const { fog } = this.ctx.scene;
+    const cam = this.ctx.camera;
+    fog.near = m.fogNear + (180 - m.fogNear) * k;
+    fog.far = m.fogFar + (1000 - m.fogFar) * k;
+    this._maxViewDist = m.maxViewDist + (620 - m.maxViewDist) * k;
+    cam.far = Math.max(m.far ?? 0, this._maxViewDist + 24);
+    cam.updateProjectionMatrix();
+  }
+
   lateUpdate(dt, ctx) {
+    // Culling reads the FINAL camera: in update() the player has not moved it yet,
+    // and a frame-old frustum pops geometry at the screen edge on fast turns.
+    ctx.camera.updateMatrixWorld();
+    this.A?.updateLod(ctx.camera, this._maxViewDist ?? 112);
+    this.tufts?.update(ctx.camera);
     this._stabiliseLightCount(ctx);
   }
 
@@ -527,24 +451,34 @@ export class WorldSystem {
   /** Analytic floor height. Physics owns the exact answer; this is a hint. */
   groundHeight(x, z) {
     const p = this.worldToLevel(x, 0, z, this._v);
-    return this._groundHeightFn ? this._groundHeightFn(p.x, p.z) : groundY(p.x, p.z);
+    return this._groundHeightFn ? this._groundHeightFn(p.x, p.z) : 0;
+  }
+
+  /** Height of open water at a point, or -Infinity on dry land. */
+  waterAt(x, z) {
+    if (!this._waterFn) return -Infinity;
+    const p = this.worldToLevel(x, 0, z, this._v);
+    return this._waterFn(p.x, p.z);
   }
 
   /** True where a character can stand outdoors (street, pavement, alley). */
   isOpen(x, z, margin = 0.4) {
     const p = this.worldToLevel(x, 0, z, this._v);
-    return this._isOpenFn ? this._isOpenFn(p.x, p.z, margin) : isOpen(p.x, p.z, margin);
+    return this._isOpenFn ? this._isOpenFn(p.x, p.z, margin) : true;
   }
 
   dispose() {
+    this.tufts?.dispose();
+    this.tufts = null;
     this.A?.dispose();
     this.root?.parent?.remove(this.root);
+    if (this.rotors?.length) {
+      this.rotors[0].geometry.dispose();
+    }
+    this.rotors = [];
     for (const l of this._ballast ?? []) l.parent?.remove(l);
     this._ballast = null;
     this._pointLights = null;
-    this.bulbs = null;
-    this.lamps = null;
   }
 }
 
-export { BUILDINGS, STREET, SET_PIECES, GATE };

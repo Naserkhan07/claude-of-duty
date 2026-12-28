@@ -172,6 +172,8 @@ export class Ragdoll {
       this._initUp(i);
     }
 
+    this._buildLinks();
+
     // skeleton binding (filled by adoptSkeleton)
     this.bones3D = null;
     this.boneBind = null;
@@ -214,6 +216,28 @@ export class Ragdoll {
       }
     }
     return Int32Array.from(pairs);
+  }
+
+  /**
+   * Thighs and collarbones branch off beside their parent's own line, so they
+   * share no particle with it: without a tie they would drift off the torso.
+   * Every branch point is braced to both ends of the parent and to its siblings.
+   */
+  _buildLinks() {
+    const L = [], len = [];
+    for (let p = 0; p < this.boneCount; p++) {
+      const ends = [this.boneHead[p], this.boneTail[p]], group = [];
+      for (let i = 0; i < this.boneCount; i++) if (this.boneParent[i] === p && !ends.includes(this.boneHead[i])) group.push(this.boneHead[i]);
+      group.forEach((a, n) => {
+        for (const c of [...ends, ...group.slice(n + 1)]) {
+          if (a === c) continue;
+          L.push(a, c);
+          len.push(Math.hypot(this.px[c] - this.px[a], this.py[c] - this.py[a], this.pz[c] - this.pz[a]));
+        }
+      });
+    }
+    this.links = Int32Array.from(L);
+    this.linkLen = Float64Array.from(len);
   }
 
   _initUp(i) {
@@ -324,24 +348,27 @@ export class Ragdoll {
   }
 
   _solveDistance() {
-    for (let i = 0; i < this.boneCount; i++) {
-      const a = this.boneHead[i], c = this.boneTail[i];
-      const wa = this.invMass[a], wc = this.invMass[c];
-      const w = wa + wc;
-      if (w === 0) continue;
-      const dx = this.px[c] - this.px[a];
-      const dy = this.py[c] - this.py[a];
-      const dz = this.pz[c] - this.pz[a];
-      const d = Math.hypot(dx, dy, dz);
-      if (d < 1e-9) continue;
-      const diff = (d - this.boneLen[i]) / d / w;
-      this.px[a] += dx * diff * wa;
-      this.py[a] += dy * diff * wa;
-      this.pz[a] += dz * diff * wa;
-      this.px[c] -= dx * diff * wc;
-      this.py[c] -= dy * diff * wc;
-      this.pz[c] -= dz * diff * wc;
-    }
+    for (let k = 0; k < this.linkLen.length; k++) this._hold(this.links[k * 2], this.links[k * 2 + 1], this.linkLen[k]);
+    for (let i = 0; i < this.boneCount; i++) this._hold(this.boneHead[i], this.boneTail[i], this.boneLen[i]);
+  }
+
+  /** Bring two particles back to their distance, the lighter one moving more. */
+  _hold(a, c, len) {
+    const wa = this.invMass[a], wc = this.invMass[c];
+    const w = wa + wc;
+    if (w === 0) return;
+    const dx = this.px[c] - this.px[a];
+    const dy = this.py[c] - this.py[a];
+    const dz = this.pz[c] - this.pz[a];
+    const d = Math.hypot(dx, dy, dz);
+    if (d < 1e-9) return;
+    const diff = (d - len) / d / w;
+    this.px[a] += dx * diff * wa;
+    this.py[a] += dy * diff * wa;
+    this.pz[a] += dz * diff * wa;
+    this.px[c] -= dx * diff * wc;
+    this.py[c] -= dy * diff * wc;
+    this.pz[c] -= dz * diff * wc;
   }
 
   /**

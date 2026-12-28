@@ -121,6 +121,19 @@ export class NavGrid {
     this.walkableCount = 0;
   }
 
+  /** Take out the cells whose floor lies too deep under water. */
+  closeWater(waterAt, deep = 1.05) {
+    let shut = 0;
+    for (let iz = 0; iz < this.nz; iz++) for (let ix = 0; ix < this.nx; ix++) {
+      const i = this.index(ix, iz);
+      if (!this.flags[i] || this.floor[i] > waterAt(this.worldX(ix), this.worldZ(iz)) - deep) continue;
+      this.flags[i] = 0;
+      shut++;
+    }
+    this.walkableCount -= shut;
+    if (shut && this._wasmNavReady) this._wasmNavReady = wasmNavSyncFromGrid(this);
+  }
+
   index(ix, iz) {
     return iz * this.nx + ix;
   }

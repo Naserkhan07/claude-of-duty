@@ -673,7 +673,8 @@ const CLOTH_LIGHT = /* glsl */ `
 
 /** Chunk overrides applied after the main injection. */
 const OVERRIDES = [
-  ['#include <color_fragment>', '// vertex colours are masks here, see OW_VCOL_MASKS'],
+  // vertex colours are masks (OW_VCOL_MASKS) unless a surface asks for a plain tint
+  ['#include <color_fragment>', '#ifdef OW_VCOL_TINT\n  diffuseColor.rgb *= vColor.rgb;\n#endif'],
   ['#include <lights_fragment_end>', '#include <lights_fragment_end>\n' + CLOTH_LIGHT],
   ['#include <roughnessmap_fragment>', 'float roughnessFactor = roughness * owORM.g;'],
   ['#include <metalnessmap_fragment>', 'float metalnessFactor = metalness * owORM.b;'],
@@ -862,6 +863,7 @@ export function extendMaterial(material, p, shared) {
   if ((p.cloth?.[0] ?? 0) > 0 || (p.cloth?.[1] ?? 1) < 1) defines.OW_CLOTH = '';
   if ((p.macroRelief ?? 0) > 0) defines.OW_MACRO_RELIEF = '';
   if (p.vertexMasks) defines.OW_VCOL_MASKS = '';
+  if (p.vertexTint) defines.OW_VCOL_TINT = '';
   if (p.alphaMask) defines.OW_ALPHA_MASK = '';
   if (p.noGrad) defines.OW_NOGRAD = '';
 

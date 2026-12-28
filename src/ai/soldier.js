@@ -750,11 +750,14 @@ export function buildSoldier(name, { rng, materials }) {
   });
 
   const W = buildWeapon(nz, V.weapon, rng);
+  // Player operators hold whichever gun is equipped, so theirs is not welded in.
+  if (!V.unarmed) {
   B.add(W.steel, { material: 'steel', bone: 'HandR', grime: 0.55, wear: 0.25, name: 'wpnSteel' });
   B.add(W.polymer, { material: 'polymer', bone: 'HandR', grime: 0.5, wear: 0.3, name: 'wpnPoly' });
   B.add(W.rubber, { material: 'polymer', bone: 'HandR', grime: 0.6, name: 'wpnRubber' });
   if (W.glass.p.length) {
     B.add(W.glass, { material: 'steel', bone: 'HandR', grime: 0.1, name: 'wpnGlass' });
+  }
   }
 
   // sling: body-bound so it stays on the chest as the arms move

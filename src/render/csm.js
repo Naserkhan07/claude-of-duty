@@ -467,9 +467,6 @@ export function csmShaderChunk(cascades, quality, enabled = true) {
 uniform vec4 owCsmParams;
 uniform vec3 owSunDirView;
 uniform vec3 owSunDirWorld;
-float owSunShadow( vec3 lightDirView, vec3 posView, vec3 nrmView ) {
-  return 1.0;
-}
 `;
   }
   const blockerTaps = quality >= 3 ? 16 : quality >= 2 ? 12 : 8;

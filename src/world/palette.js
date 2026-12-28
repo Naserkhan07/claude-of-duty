@@ -9,6 +9,8 @@
  * `surface` is the ARCHITECTURE.md physics/FX tag. `tint` is a linear multiply
  * on the baked albedo, so values stay inside 0.02–0.9 reflectance.
  */
+import * as THREE from 'three';
+
 export const PALETTE = {
   // ---------------------------------------------------------- architecture --
   plaster_cream: {
@@ -285,6 +287,20 @@ export const PALETTE = {
   rubber: { name: 'rubber', surface: 'rubber', opts: { vertexMasks: true, scale: 0.45 } },
   glass: { name: 'glass', surface: 'glass', opts: { scale: 2.0 } },
   foliage: { name: 'foliage', surface: 'foliage', opts: { vertexMasks: true } },
+  // Battle-royale map. Tints are multipliers, so snow and autumn leaves go past 1.
+  // Needles are a solid skirt: leaf cut-outs vanish into confetti at fifty metres.
+  pine: { name: 'dirt', surface: 'foliage', opts: { vertexMasks: true, tint: new THREE.Color(0.2, 0.36, 0.2), scale: 0.7, normalStrength: 2, three: { side: THREE.DoubleSide } } },
+  pine_snow: { name: 'dirt', surface: 'foliage', opts: { vertexMasks: true, tint: new THREE.Color(1.5, 1.95, 2.9), scale: 0.7, normalStrength: 2, three: { side: THREE.DoubleSide } } },
+  leaf_green: { name: 'foliage', surface: 'foliage', opts: { vertexMasks: true, tint: 0xd8dc98 } },
+  leaf_gold: { name: 'foliage', surface: 'foliage', opts: { vertexMasks: true, tint: new THREE.Color(3.4, 1.5, 0.5) } },
+  leaf_rust: { name: 'foliage', surface: 'foliage', opts: { vertexMasks: true, tint: new THREE.Color(3.0, 0.75, 0.4) } },
+  line_paint: { name: 'plaster', surface: 'concrete', opts: { vertexMasks: true, tint: 0xe8e4d4, scale: 1.6, weather: [0.3, 0.2, 0.2, 0.4] } },
+  metal_white: { name: 'metal_painted', surface: 'metal', opts: { vertexMasks: true, tint: 0xd5d8d6, scale: 1.6 } },
+  metal_red: { name: 'metal_painted', surface: 'metal', opts: { vertexMasks: true, tint: 0xa8372a, scale: 1.4 } },
+  metal_yellow: { name: 'metal_painted', surface: 'metal', opts: { vertexMasks: true, tint: 0xd8a02c, scale: 1.4 } },
+  rock: { name: 'concrete', surface: 'concrete', opts: { vertexMasks: true, tint: 0x8d8b88, scale: 3.4, normalStrength: 1.5, weather: [0.5, 0.5, 0.4, 0.7] } },
+  turf: { name: 'dirt', surface: 'dirt', opts: { vertexMasks: true, tint: new THREE.Color(0.42, 1.0, 0.34), scale: 2.2, detile: 0.8 } },
+  tower_glass: { name: 'glass', surface: 'glass', opts: { scale: 2.0, tint: 0x5f7f8c, roughness: [0.3, 0.08], three: { opacity: 1, transparent: false, envMapIntensity: 1.6 } } },
 
   // ------------------------------------------------------------- apertures --
   /**

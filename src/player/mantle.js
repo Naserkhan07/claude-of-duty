@@ -68,6 +68,7 @@ export class LedgeProbe {
     if (!phys) return LEDGE_NONE;
 
     const feetY = c.position.y;
+    const reach = m.maxHeight + (this.fromWater ? 0.75 : 0); // out of the water you can pull up higher
     const radius = c.radius;
     const mask = phys.MASK.CHARACTER;
 
@@ -75,7 +76,7 @@ export class LedgeProbe {
     // A short capsule at shin-to-chest height. Kept clear of the very bottom so
     // a kerb the step-offset already handles never reads as a ledge.
     const lo = feetY + Math.max(0.14, m.minHeight * 0.5) + radius * 0.6;
-    const hi = feetY + Math.min(m.maxHeight + 0.1, standHeight - 0.12);
+    const hi = feetY + (this.fromWater ? reach : Math.min(reach + 0.1, standHeight - 0.12));
     if (hi <= lo) return LEDGE_NONE;
     this._p0.set(c.position.x, lo, c.position.z);
     this._p1.set(c.position.x, Math.max(lo, hi), c.position.z);
@@ -95,13 +96,13 @@ export class LedgeProbe {
     // without reaching over a thin lip and finding the floor behind it.
     const lipX = c.position.x + fx * (wallDist + radius * 0.86 + 0.06);
     const lipZ = c.position.z + fz * (wallDist + radius * 0.86 + 0.06);
-    const above = feetY + m.maxHeight + 0.35;
-    const top = phys.raycast(lipX, above, lipZ, 0, -1, 0, m.maxHeight + 1.4, phys.MASK.WORLD);
+    const above = feetY + reach + 0.35;
+    const top = phys.raycast(lipX, above, lipZ, 0, -1, 0, reach + 1.4, phys.MASK.WORLD);
     if (!top.hit || top.normal.y < 0.62) return LEDGE_NONE;
 
     const topY = top.point.y;
     const obstacleHeight = topY - feetY;
-    if (obstacleHeight < m.minHeight || obstacleHeight > m.maxHeight) return LEDGE_NONE;
+    if (obstacleHeight < m.minHeight || obstacleHeight > reach) return LEDGE_NONE;
     r.surface = top.surface;
 
     // ---- 3. is the far side standable? --------------------------------

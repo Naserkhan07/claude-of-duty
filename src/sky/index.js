@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 
 import { blit, hdrTarget } from './fullscreen.js';
 import {
@@ -284,7 +285,24 @@ export class SkySystem {
       uKeyIrr: { value: new THREE.Vector3() },
       uFogDrift: { value: new THREE.Vector3() },
       uSkyQuality: { value: q.fastShading ? 0 : 1 },
+      uHdri: { value: null },
+      uHdriMap: { value: new THREE.Vector4(0, 0.62, -0.02, 0) },
     };
+
+    // ---- the HDRI (tools/blender/sky.py): used while the sun stands near the
+    // height it was rendered for; other hours fall back to the simulated sky
+    this.hdriAlt = THREE.MathUtils.degToRad(50);
+    try {
+      const t = await new EXRLoader().setDataType(THREE.HalfFloatType).loadAsync(`${import.meta.env?.BASE_URL ?? '/'}models/sky_day.exr`);
+      t.wrapS = THREE.RepeatWrapping;
+      t.minFilter = THREE.LinearMipmapLinearFilter;
+      t.generateMipmaps = true;
+      t.needsUpdate = true;
+      this.shared.uHdri.value = t;
+      r.setSkyTexture?.(t, this.shared.uHdriMap);
+    } catch (e) {
+      console.warn('[sky] no HDRI, simulating the sky instead', e);
+    }
 
     // ---- LUTs -------------------------------------------------------------
     this.luts = new SkyLuts(this.renderer, this.shared);
@@ -365,6 +383,8 @@ export class SkySystem {
 
     this._applyWeather();
     this._applyFog();
+    // the afternoon hour whose sun stands where the painted sky has it
+    for (this.hour = 17; this.hour > 12 && this.celestial.setHour(this.hour).sunAlt < this.hdriAlt; ) this.hour -= 0.05;
     this.setTimeOfDay(this.hour);
 
     console.info(
@@ -450,6 +470,7 @@ export class SkySystem {
 
   /** Fraction of direct sunlight reaching a ground point through the clouds. */
   cloudShadowAt(x, z) {
+    if (this.shared.uHdriMap.value.w > 0.5) return 1; // no cloud stands before the sun in it
     // Reuses one preallocated params object: this runs every frame.
     const p = this._occParams;
     p.coverage = this.weather.cloudCoverage;
@@ -550,6 +571,8 @@ export class SkySystem {
     s.uSunDir.value.copy(c.sun);
     s.uMoonDir.value.copy(c.moon);
     s.uSunAltitude.value = c.sunAlt;
+    s.uHdriMap.value.x = Math.atan2(c.sun.z, c.sun.x);
+    s.uHdriMap.value.w = s.uHdri.value && Math.abs(c.sunAlt - this.hdriAlt) < 0.12 ? 1 : 0;
     s.uMoonAltitude.value = c.moonAlt;
     // The sky-view LUT is baked with the sun at azimuth 0, so the moon only
     // needs its azimuth *relative* to the sun.

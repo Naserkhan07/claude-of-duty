@@ -100,6 +100,12 @@ export class PlayerSystem {
     this.hitbox = null;
 
     this.controlEnabled = true;
+    this.driver = null;
+    /** Rooted but free to look around (match countdowns, victory). */
+    this.frozen = false;
+    /** Plates soak bullets and blasts before health does. */
+    this.armour = 0;
+    this.maxArmour = 150;
     this.adsAmount = 0;
     this._adsExternal = false;
     this._adsExternalAge = 0;
@@ -233,7 +239,8 @@ export class PlayerSystem {
     }
     const input = this.ctx.input;
     const cfg = this.ctx.config;
-    const sens = lerp(1, cfg.adsSensScale, clamp01(this.adsAmount));
+    const zoom = (this.rig.zoom = this.ctx.peek('weapons')?.current?.adsFov ?? cfg.adsFovScale);
+    const sens = lerp(1, cfg.adsSensScale * (zoom / 0.74), clamp01(this.adsAmount));
 
     let dYaw = -input.look.x * sens;
     let dPitch = -input.look.y * sens;
@@ -249,6 +256,18 @@ export class PlayerSystem {
     if (m.mantleMotion.active) {
       dYaw *= 0.55;
       dPitch *= 0.55;
+    }
+
+    // Free look: Alt turns the third-person camera and leaves the body as it is.
+    const free = (this.free ??= { yaw: 0, pitch: 0 });
+    if (input.down.has('AltLeft') && !input.fire && !input.ads && this.ctx.peek('avatar')?.active) {
+      free.yaw = clamp(free.yaw + dYaw, -2.9, 2.9);
+      free.pitch = clamp(free.pitch + dPitch, -0.9 - m.pitch, 0.9 - m.pitch);
+      dYaw = dPitch = 0;
+    } else if (free.yaw || free.pitch) {
+      const k = input.fire || input.ads ? 0 : Math.exp(-dt * 12);
+      free.yaw = Math.abs(free.yaw * k) < 0.002 ? 0 : free.yaw * k;
+      free.pitch = Math.abs(free.pitch * k) < 0.002 ? 0 : free.pitch * k;
     }
 
     m.yaw += dYaw;
@@ -267,9 +286,15 @@ export class PlayerSystem {
 
   fixedUpdate(h, ctx) {
     if (!this.movement) return;
+    // A driver (transport plane, freefall, parachute) owns the capsule outright.
+    if (this.driver) {
+      this._consumeLook(ctx.time.dt > 1e-5 ? ctx.time.dt : h);
+      this.driver.fixed(h, this);
+      return;
+    }
     this._consumeLook(ctx.time.dt > 1e-5 ? ctx.time.dt : h);
     this.movement.latchInput(ctx.time.frame);
-    if (!this.controlEnabled) return;
+    if (!this.controlEnabled || this.frozen) return;
     this.movement.adsAmount = this.adsAmount;
     this.movement.step(h);
   }
@@ -356,7 +381,7 @@ export class PlayerSystem {
       // Fall damage — CoD only hurts you past a real drop.
       const L = CAMERA.land;
       if (speed > L.damageSpeed) {
-        this.health.damage((speed - L.damageSpeed) * L.damagePerSpeed, null, { type: 'fall' });
+        this.applyDamage((speed - L.damageSpeed) * L.damagePerSpeed, null, { type: 'fall' });
       }
       if (mag > 0.35) this.movement._footHold = FOOTSTEP.landHold;
     }
@@ -458,7 +483,7 @@ export class PlayerSystem {
     this.rig.addTrauma(clamp01(falloff * 1.4));
     this.health.addSuppression(HEALTH.suppression.perExplosion * falloff);
     if (clear && falloff > 0.02) {
-      this.applyDamage((e.damage ?? 90) * falloff, e.position, { type: 'explosion' });
+      this.applyDamage((e.damage ?? 90) * falloff * (this.blastMul ?? 1), e.position, { type: 'explosion' });
     }
   }
 
@@ -493,6 +518,7 @@ export class PlayerSystem {
     h.maxHealth = hp.max;
     h.regen = hp.regenerating;
     h.dead = hp.dead;
+    h.armour = this.armour;
     h.suppression = hp.suppression;
     // 0..1 against tactical sprint, which is the fastest the player can move —
     // `ui` uses this directly as the reticle-bloom weight.
@@ -555,6 +581,12 @@ export class PlayerSystem {
   }
   get grounded() {
     return this.movement.grounded;
+  }
+  get swimming() {
+    return !!this.movement.swimming;
+  }
+  get diving() {
+    return !!this.movement.diving;
   }
   get airborne() {
     return !this.movement.grounded;
@@ -628,6 +660,20 @@ export class PlayerSystem {
   }
 
   applyDamage(amount, from, opts) {
+    if (!(amount > 0)) return 0;
+    if (this.online) { // the server keeps our health: tell it, and wait for the answer
+      this.online(amount, opts?.type);
+      return 0;
+    }
+    if (this.invulnerable || (this.driver && !this.driver.vulnerable)) return 0;
+    if (opts?.type === 'bullet') amount *= this.helmetMul ?? 1;
+    if (this.driver) amount *= this.driver.shield ?? 1; // bodywork takes the rest
+    if (this.armour > 0 && opts?.type !== 'gas' && opts?.type !== 'fall') {
+      const soak = Math.min(this.armour, amount);
+      this.armour -= soak;
+      amount = Math.max(0.01, amount - soak); // a sliver, so the hit still reads
+      if (this.armour <= 0) this.ctx.events.emit('player:armourbreak', {});
+    }
     return this.health.damage(amount, from ?? null, { yaw: this.movement.yaw, ...opts });
   }
   heal(a) {
@@ -677,6 +723,34 @@ export class PlayerSystem {
     this._prev.state = '';
   }
 
+  /** `yaw`, unless that is nose-first into a wall: then the clearest way out. */
+  _openYaw(x, y, z, yaw) {
+    const { physics } = this;
+    let best = yaw;
+    let room = 0;
+    for (let i = 0; i < 8; i++) {
+      const a = yaw + (i * Math.PI) / 4;
+      const h = physics.raycast(x, y, z, -Math.sin(a), 0, -Math.cos(a), 30, physics.MASK.WORLD);
+      const d = h.hit ? h.distance : 30;
+      if (i === 0 && d > 9) return yaw;
+      if (d > room) {
+        room = d;
+        best = a;
+      }
+    }
+    return best;
+  }
+
+  /** Back on your feet where you are. */
+  revive() {
+    this.health.reset(true);
+    this._wasDead = false;
+    this._deathT = 0;
+    this.driver = null;
+    this.frozen = false;
+    this.setControlEnabled(true);
+  }
+
   respawn(index = -1) {
     const world = this.ctx.peek('world');
     const spawns = world?.spawnPoints ?? [];
@@ -684,7 +758,7 @@ export class PlayerSystem {
     if (index < 0 && spawns.length > 0) {
       // Pick a random ground-level spawn location away from live enemies
       const ai = this.ctx.peek('ai');
-      const liveEnemies = ai?.agents?.filter((a) => a.alive) ?? [];
+      const liveEnemies = [...(ai?.agents?.filter((a) => a.alive) ?? []), ...(this.ctx.peek('net')?.foes ?? [])];
       const groundSpawns = spawns.filter((cand) => {
         const gy = this.physics.groundHeight(cand.position.x, cand.position.z, 2.4);
         return (Number.isFinite(gy) ? gy : cand.position.y) <= 1.2;
@@ -704,15 +778,12 @@ export class PlayerSystem {
     } else {
       sp = world?.spawn?.(index < 0 ? 0 : index);
     }
-    this.health.reset(true);
-    this._wasDead = false;
-    this._deathT = 0;
-    this.setControlEnabled(true);
+    this.revive();
     this.ctx.peek('weapons')?.refillGrenades?.();
     if (!sp?.position) return;
     const gy = this.physics.groundHeight(sp.position.x, sp.position.z, 2.4);
     const feetY = Number.isFinite(gy) ? gy + 0.03 : sp.position.y;
-    this.movement.yaw = sp.yaw ?? 0;
+    this.movement.yaw = this._openYaw(sp.position.x, feetY + 1.4, sp.position.z, sp.yaw ?? 0);
     this.movement.pitch = 0;
     this.movement.teleport(sp.position.x, feetY, sp.position.z);
     this.rig.reset(STANCE.stand.eye);

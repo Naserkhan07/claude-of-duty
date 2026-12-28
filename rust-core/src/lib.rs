@@ -722,36 +722,76 @@ pub extern "C" fn nav_find_path(start: i32, goal: i32, max_nodes: i32) -> i32 {
     }
 }
 
+// ===========================================================================
+// Occlusion culling: conservative software depth buffer
+// ===========================================================================
+//
+// Every solid building / container is a yawed box. Each frame the boxes are
+// rasterised into a small grid of view-space depths, then every chunk AABB is
+// tested against it. Both halves are conservative, so nothing visible is ever
+// hidden:
+//
+//   * a pixel is only covered by a box when the rays through all FOUR of its
+//     corners hit that box. The projection of a convex body is convex, so four
+//     covered corners mean the whole pixel is covered. The depth stored is the
+//     farthest of the four entry depths, which bounds the entry depth over the
+//     pixel because the front of a convex body bulges toward the eye.
+//   * a chunk is only hidden when EVERY pixel its screen rectangle touches is
+//     nearer than the chunk's nearest corner.
+//
+// Boxes go in nearest first, and one whose whole rectangle is already nearer
+// than its nearest corner is skipped: it could not change a single pixel. In a
+// city that is most of them. Rays are tested four at a time.
+
+const OCC_W: usize = 128;
+const OCC_H: usize = 72;
+const OCC_FAR: f32 = 1.0e9;
+
 struct OccState {
     occ_count: usize,
     chunk_count: usize,
-    occ_bounds: Vec<f32>,
+    /// per occluder: centre xyz, half extents xyz, cos(yaw), sin(yaw)
+    occ_boxes: Vec<f32>,
     chunk_bounds: Vec<f32>,
     planes: [f32; 24],
+    /// right xyz, up xyz, forward xyz, tan(half fov x), tan(half fov y), near
+    cam: [f32; 12],
+    eye: [f32; 3],
     vis_out: Vec<u8>,
+    depth: [f32; OCC_W * OCC_H],
+    row_a: [f32; OCC_W + 4],
+    row_b: [f32; OCC_W + 4],
+    /// boxes in range this frame, by the depth of their nearest point
+    order: Vec<(f32, u32)>,
+    drawn: i32,
 }
 
 static mut OCC: OccState = OccState {
     occ_count: 0,
     chunk_count: 0,
-    occ_bounds: Vec::new(),
+    occ_boxes: Vec::new(),
     chunk_bounds: Vec::new(),
     planes: [0.0; 24],
+    cam: [0.0; 12],
+    eye: [0.0; 3],
     vis_out: Vec::new(),
+    depth: [OCC_FAR; OCC_W * OCC_H],
+    row_a: [OCC_FAR; OCC_W + 4],
+    row_b: [OCC_FAR; OCC_W + 4],
+    order: Vec::new(),
+    drawn: 0,
 };
 
 #[no_mangle]
 pub extern "C" fn init_occluders(occ_count: usize) {
     unsafe {
         OCC.occ_count = occ_count;
-        OCC.occ_bounds.resize(occ_count * 6, 0.0);
+        OCC.occ_boxes.resize(occ_count * 8, 0.0);
     }
 }
 
 #[no_mangle]
-pub extern "C" fn occ_bounds_ptr() -> *mut f32 {
-    unsafe { OCC.occ_bounds.as_mut_ptr() }
-}
+pub extern "C" fn occ_bounds_ptr() -> *mut f32 { unsafe { OCC.occ_boxes.as_mut_ptr() } }
 
 #[no_mangle]
 pub extern "C" fn init_chunks(chunk_count: usize) {
@@ -763,155 +803,247 @@ pub extern "C" fn init_chunks(chunk_count: usize) {
 }
 
 #[no_mangle]
-pub extern "C" fn occ_chunks_ptr() -> *mut f32 {
-    unsafe { OCC.chunk_bounds.as_mut_ptr() }
-}
-
+pub extern "C" fn occ_chunks_ptr() -> *mut f32 { unsafe { OCC.chunk_bounds.as_mut_ptr() } }
 #[no_mangle]
-pub extern "C" fn occ_planes_ptr() -> *mut f32 {
-    unsafe { OCC.planes.as_mut_ptr() }
-}
-
+pub extern "C" fn occ_planes_ptr() -> *mut f32 { unsafe { OCC.planes.as_mut_ptr() } }
 #[no_mangle]
-pub extern "C" fn occ_vis_ptr() -> *mut u8 {
-    unsafe { OCC.vis_out.as_mut_ptr() }
+pub extern "C" fn occ_cam_ptr() -> *mut f32 { unsafe { OCC.cam.as_mut_ptr() } }
+#[no_mangle]
+pub extern "C" fn occ_vis_ptr() -> *mut u8 { unsafe { OCC.vis_out.as_mut_ptr() } }
+#[no_mangle]
+pub extern "C" fn occ_drawn() -> i32 { unsafe { OCC.drawn } }
+
+/// Screen rectangle (in continuous pixel units) and nearest view depth of eight
+/// camera-relative points. None when any point is at or behind the near plane.
+#[inline]
+fn project8(pts: &[[f32; 3]; 8], cam: &[f32; 12]) -> Option<(f32, f32, f32, f32, f32)> {
+    let (mut x0, mut y0, mut x1, mut y1, mut zmin) = (OCC_FAR, OCC_FAR, -OCC_FAR, -OCC_FAR, OCC_FAR);
+    for p in pts {
+        let z = p[0] * cam[6] + p[1] * cam[7] + p[2] * cam[8];
+        if z <= cam[11] {
+            return None;
+        }
+        let x = (p[0] * cam[0] + p[1] * cam[1] + p[2] * cam[2]) / (z * cam[9]);
+        let y = (p[0] * cam[3] + p[1] * cam[4] + p[2] * cam[5]) / (z * cam[10]);
+        let sx = (x * 0.5 + 0.5) * OCC_W as f32;
+        let sy = (y * 0.5 + 0.5) * OCC_H as f32;
+        x0 = x0.min(sx);
+        x1 = x1.max(sx);
+        y0 = y0.min(sy);
+        y1 = y1.max(sy);
+        zmin = zmin.min(z);
+    }
+    Some((x0, y0, x1, y1, zmin))
 }
 
+/// Entry depths of the rays through grid corners gx0..=gx1 of one row, OCC_FAR
+/// on a miss. `d0` is the ray at x = -1 and `dx` its change per corner, in the box
+/// frame; the ray has a forward component of 1, so `t` IS the view depth.
+/// Writes up to three corners past gx1.
 #[inline(always)]
-fn seg_hits_any_occ(
-    ox: f32, oy: f32, oz: f32,
-    tx: f32, ty: f32, tz: f32,
-    occ: &[f32], occ_count: usize,
-) -> bool {
-    let dx = tx - ox;
-    let dy = ty - oy;
-    let dz = tz - oz;
-    let inv_x = if dx.abs() > 1e-8 { 1.0 / dx } else { 1e12_f32.copysign(dx) };
-    let inv_y = if dy.abs() > 1e-8 { 1.0 / dy } else { 1e12_f32.copysign(dy) };
-    let inv_z = if dz.abs() > 1e-8 { 1.0 / dz } else { 1e12_f32.copysign(dz) };
+unsafe fn corner_row(row: *mut f32, gx0: usize, gx1: usize, d0: &[f32; 3], dx: &[f32; 3], o: &[f32; 3], h: &[f32; 3]) {
+    use core::arch::wasm32::*;
+    let tiny = f32x4_splat(1e-7);
+    let mut gx = gx0;
+    while gx <= gx1 {
+        let g = gx as f32;
+        let n = f32x4(g, g + 1.0, g + 2.0, g + 3.0);
+        let mut t0 = f32x4_splat(0.0);
+        let mut t1 = f32x4_splat(OCC_FAR);
+        for k in 0..3 {
+            let d = f32x4_add(f32x4_splat(d0[k]), f32x4_mul(f32x4_splat(dx[k]), n));
+            // a ray along the face: nudge it, the slab then passes or fails as it should
+            let d = v128_bitselect(tiny, d, f32x4_lt(f32x4_abs(d), tiny));
+            let inv = f32x4_div(f32x4_splat(1.0), d);
+            let a = f32x4_mul(f32x4_splat(-h[k] - o[k]), inv);
+            let b = f32x4_mul(f32x4_splat(h[k] - o[k]), inv);
+            t0 = f32x4_pmax(t0, f32x4_pmin(a, b));
+            t1 = f32x4_pmin(t1, f32x4_pmax(a, b));
+        }
+        let r = v128_bitselect(t0, f32x4_splat(OCC_FAR), f32x4_gt(t1, t0));
+        v128_store(row.add(gx) as *mut v128, r);
+        gx += 4;
+    }
+}
 
-    for o in 0..occ_count {
-        let base = o * 6;
-        let bmin_x = occ[base];
-        let bmin_y = occ[base + 1];
-        let bmin_z = occ[base + 2];
-        let bmax_x = occ[base + 3];
-        let bmax_y = occ[base + 4];
-        let bmax_z = occ[base + 5];
-
-        let t0x = (bmin_x - ox) * inv_x;
-        let t1x = (bmax_x - ox) * inv_x;
-        let mut tmin = t0x.min(t1x);
-        let mut tmax = t0x.max(t1x);
-
-        let t0y = (bmin_y - oy) * inv_y;
-        let t1y = (bmax_y - oy) * inv_y;
-        tmin = tmin.max(t0y.min(t1y));
-        tmax = tmax.min(t0y.max(t1y));
-
-        let t0z = (bmin_z - oz) * inv_z;
-        let t1z = (bmax_z - oz) * inv_z;
-        tmin = tmin.max(t0z.min(t1z));
-        tmax = tmax.min(t0z.max(t1z));
-
-        if tmax >= tmin.max(0.001) && tmin < 0.985 {
-            return true;
+unsafe fn raster_occluders(max_dist: f32) {
+    let cam = OCC.cam;
+    let eye = OCC.eye;
+    OCC.depth.fill(OCC_FAR);
+    OCC.drawn = 0;
+    let order = &mut *core::ptr::addr_of_mut!(OCC.order);
+    order.clear();
+    for i in 0..OCC.occ_count {
+        let b = &OCC.occ_boxes[i * 8..i * 8 + 8];
+        let ctr = [b[0] - eye[0], b[1] - eye[1], b[2] - eye[2]];
+        let rad = (b[3] * b[3] + b[4] * b[4] + b[5] * b[5]).sqrt();
+        let fz = ctr[0] * cam[6] + ctr[1] * cam[7] + ctr[2] * cam[8];
+        if fz < -rad || fz - rad > max_dist {
+            continue;
+        }
+        // off to the side: the rectangle would be empty
+        let rx = ctr[0] * cam[0] + ctr[1] * cam[1] + ctr[2] * cam[2];
+        if fz > 0.0 && (rx.abs() - rad) > (fz + rad) * cam[9] {
+            continue;
+        }
+        order.push((fz - rad, i as u32));
+    }
+    order.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    for &(_, i) in order.iter() {
+        let b = i as usize * 8;
+        let ctr = [OCC.occ_boxes[b] - eye[0], OCC.occ_boxes[b + 1] - eye[1], OCC.occ_boxes[b + 2] - eye[2]];
+        let h = [OCC.occ_boxes[b + 3], OCC.occ_boxes[b + 4], OCC.occ_boxes[b + 5]];
+        let (c, s) = (OCC.occ_boxes[b + 6], OCC.occ_boxes[b + 7]);
+        // eye in the box frame
+        let o = [-(c * ctr[0] - s * ctr[2]), -ctr[1], -(s * ctr[0] + c * ctr[2])];
+        if o[0].abs() <= h[0] + 0.05 && o[1].abs() <= h[1] + 0.05 && o[2].abs() <= h[2] + 0.05 {
+            continue; // the camera is inside: it hides nothing
+        }
+        let mut pts = [[0.0f32; 3]; 8];
+        for (k, p) in pts.iter_mut().enumerate() {
+            let lx = if k & 1 == 0 { -h[0] } else { h[0] };
+            let ly = if k & 2 == 0 { -h[1] } else { h[1] };
+            let lz = if k & 4 == 0 { -h[2] } else { h[2] };
+            *p = [ctr[0] + c * lx + s * lz, ctr[1] + ly, ctr[2] - s * lx + c * lz];
+        }
+        // A box crossing the near plane has no finite rectangle; scan the grid.
+        let (x0, y0, x1, y1, zmin) = match project8(&pts, &cam) {
+            Some(r) => r,
+            None => (0.0, 0.0, OCC_W as f32, OCC_H as f32, 0.0),
+        };
+        if x1 <= 0.0 || y1 <= 0.0 || x0 >= OCC_W as f32 || y0 >= OCC_H as f32 {
+            continue;
+        }
+        let gx0 = x0.max(0.0).ceil() as usize;
+        let gx1 = (x1.min(OCC_W as f32)).floor() as usize;
+        let gy0 = y0.max(0.0).ceil() as usize;
+        let gy1 = (y1.min(OCC_H as f32)).floor() as usize;
+        if gx1 <= gx0 || gy1 <= gy0 {
+            continue;
+        }
+        let depth = core::ptr::addr_of_mut!(OCC.depth) as *mut f32;
+        let mut open = false;
+        'scan: for gy in gy0..gy1 {
+            for gx in gx0..gx1 {
+                if *depth.add(gy * OCC_W + gx) > zmin {
+                    open = true;
+                    break 'scan;
+                }
+            }
+        }
+        if !open {
+            continue; // everything it covers is covered by something nearer
+        }
+        OCC.drawn += 1;
+        // camera axes in the box frame, scaled to one grid step
+        let turn = |v: [f32; 3], k: f32| [(c * v[0] - s * v[2]) * k, v[1] * k, (s * v[0] + c * v[2]) * k];
+        let fwd = turn([cam[6], cam[7], cam[8]], 1.0);
+        let right = turn([cam[0], cam[1], cam[2]], cam[9]);
+        let up = turn([cam[3], cam[4], cam[5]], cam[10]);
+        let dx = [right[0] * 2.0 / OCC_W as f32, right[1] * 2.0 / OCC_W as f32, right[2] * 2.0 / OCC_W as f32];
+        let start = |gy: usize| {
+            let ny = gy as f32 / OCC_H as f32 * 2.0 - 1.0;
+            [fwd[0] - right[0] + up[0] * ny, fwd[1] - right[1] + up[1] * ny, fwd[2] - right[2] + up[2] * ny]
+        };
+        let mut a = core::ptr::addr_of_mut!(OCC.row_a) as *mut f32;
+        let mut n = core::ptr::addr_of_mut!(OCC.row_b) as *mut f32;
+        corner_row(a, gx0, gx1, &start(gy0), &dx, &o, &h);
+        for gy in gy0..gy1 {
+            corner_row(n, gx0, gx1, &start(gy + 1), &dx, &o, &h);
+            for gx in gx0..gx1 {
+                let far = (*a.add(gx)).max(*a.add(gx + 1)).max(*n.add(gx)).max(*n.add(gx + 1));
+                let px = depth.add(gy * OCC_W + gx);
+                if far < *px {
+                    *px = far;
+                }
+            }
+            core::mem::swap(&mut a, &mut n);
         }
     }
-    false
+}
+
+/// True when the world-space AABB is entirely behind the current depth buffer.
+#[inline]
+unsafe fn aabb_hidden(min: [f32; 3], max: [f32; 3]) -> bool {
+    let e = OCC.eye;
+    let mut pts = [[0.0f32; 3]; 8];
+    for (k, p) in pts.iter_mut().enumerate() {
+        *p = [
+            (if k & 1 == 0 { min[0] } else { max[0] }) - e[0],
+            (if k & 2 == 0 { min[1] } else { max[1] }) - e[1],
+            (if k & 4 == 0 { min[2] } else { max[2] }) - e[2],
+        ];
+    }
+    let cam = OCC.cam;
+    let (x0, y0, x1, y1, z) = match project8(&pts, &cam) {
+        Some(r) => r,
+        None => return false,
+    };
+    if x1 <= 0.0 || y1 <= 0.0 || x0 >= OCC_W as f32 || y0 >= OCC_H as f32 {
+        return false; // the frustum test owns this case
+    }
+    let px0 = x0.max(0.0).floor() as usize;
+    let py0 = y0.max(0.0).floor() as usize;
+    let px1 = (x1.ceil() as usize).min(OCC_W);
+    let py1 = (y1.ceil() as usize).min(OCC_H);
+    let zt = z - 0.05;
+    for y in py0..py1 {
+        for x in px0..px1 {
+            if OCC.depth[y * OCC_W + x] >= zt {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Query for moving things (soldiers, loot, vehicles) against this frame's buffer.
+#[no_mangle]
+pub extern "C" fn occ_test_aabb(x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32) -> i32 {
+    unsafe { aabb_hidden([x0, y0, z0], [x1, y1, z1]) as i32 }
 }
 
 #[no_mangle]
 pub extern "C" fn cull_chunks(cx: f32, cy: f32, cz: f32, max_dist_sq: f32) -> i32 {
     unsafe {
-        let nc = OCC.chunk_count;
-        let no = OCC.occ_count;
-        if nc == 0 {
-            return 0;
-        }
-        let mut cam_in_occ = false;
-        for o in 0..no {
-            let b = o * 6;
-            if cx >= OCC.occ_bounds[b] - 0.55
-                && cx <= OCC.occ_bounds[b + 3] + 0.55
-                && cy >= OCC.occ_bounds[b + 1] - 0.4
-                && cy <= OCC.occ_bounds[b + 4] + 0.5
-                && cz >= OCC.occ_bounds[b + 2] - 0.55
-                && cz <= OCC.occ_bounds[b + 5] + 0.55
-            {
-                cam_in_occ = true;
-                break;
-            }
-        }
-
+        OCC.eye = [cx, cy, cz];
+        raster_occluders(max_dist_sq.sqrt());
         let mut occluded = 0i32;
-        for i in 0..nc {
+        for i in 0..OCC.chunk_count {
             let cb = i * 6;
-            let min_x = OCC.chunk_bounds[cb];
-            let min_y = OCC.chunk_bounds[cb + 1];
-            let min_z = OCC.chunk_bounds[cb + 2];
-            let max_x = OCC.chunk_bounds[cb + 3];
-            let max_y = OCC.chunk_bounds[cb + 4];
-            let max_z = OCC.chunk_bounds[cb + 5];
+            let min = [OCC.chunk_bounds[cb], OCC.chunk_bounds[cb + 1], OCC.chunk_bounds[cb + 2]];
+            let max = [OCC.chunk_bounds[cb + 3], OCC.chunk_bounds[cb + 4], OCC.chunk_bounds[cb + 5]];
 
-            // 1. 6-plane frustum test (p-vertex)
-            let mut in_frustum = true;
+            // 1. frustum (p-vertex)
+            let mut inside = true;
             for p in 0..6 {
                 let pb = p * 4;
-                let nx = OCC.planes[pb];
-                let ny = OCC.planes[pb + 1];
-                let nz = OCC.planes[pb + 2];
-                let d = OCC.planes[pb + 3];
-                let px = if nx >= 0.0 { max_x } else { min_x };
-                let py = if ny >= 0.0 { max_y } else { min_y };
-                let pz = if nz >= 0.0 { max_z } else { min_z };
-                if nx * px + ny * py + nz * pz + d < 0.0 {
-                    in_frustum = false;
+                let n = [OCC.planes[pb], OCC.planes[pb + 1], OCC.planes[pb + 2]];
+                let mut d = OCC.planes[pb + 3];
+                for k in 0..3 {
+                    d += n[k] * if n[k] >= 0.0 { max[k] } else { min[k] };
+                }
+                if d < 0.0 {
+                    inside = false;
                     break;
                 }
             }
-            if !in_frustum {
+            if !inside {
                 OCC.vis_out[i] = 0;
                 continue;
             }
 
-            // 2. Distance cutoff to nearest point on chunk AABB
-            let kx = cx.clamp(min_x, max_x);
-            let ky = cy.clamp(min_y, max_y);
-            let kz = cz.clamp(min_z, max_z);
-            let dx = kx - cx;
-            let dy = ky - cy;
-            let dz = kz - cz;
-            let d2 = dx * dx + dy * dy + dz * dz;
-            if d2 > max_dist_sq {
+            // 2. distance to the nearest point of the chunk
+            let dx = cx.clamp(min[0], max[0]) - cx;
+            let dy = cy.clamp(min[1], max[1]) - cy;
+            let dz = cz.clamp(min[2], max[2]) - cz;
+            if dx * dx + dy * dy + dz * dz > max_dist_sq {
                 OCC.vis_out[i] = 0;
                 continue;
             }
 
-            // 3. Always keep geometry within 12m (or when camera is inside an occluder)
-            if d2 < 144.0 || cam_in_occ || no == 0 {
-                OCC.vis_out[i] = 1;
-                continue;
-            }
-
-            // 4. Multi-ray wall/building occlusion test (inner 65% core + center)
-            let mx = 0.5 * (min_x + max_x);
-            let my = 0.5 * (min_y + max_y);
-            let mz = 0.5 * (min_z + max_z);
-            let hx = (max_x - min_x) * 0.30;
-            let hz = (max_z - min_z) * 0.30;
-            let hy = ((max_y - min_y) * 0.35).max(0.2);
-            let y_top = (my + hy).max(0.6);
-            let y_mid = my.max(0.6);
-
-            let blocked = seg_hits_any_occ(cx, cy, cz, mx, y_mid, mz, &OCC.occ_bounds, no)
-                && seg_hits_any_occ(cx, cy, cz, mx, y_top, mz, &OCC.occ_bounds, no)
-                && seg_hits_any_occ(cx, cy, cz, mx - hx, y_mid, mz - hz, &OCC.occ_bounds, no)
-                && seg_hits_any_occ(cx, cy, cz, mx + hx, y_mid, mz - hz, &OCC.occ_bounds, no)
-                && seg_hits_any_occ(cx, cy, cz, mx - hx, y_mid, mz + hz, &OCC.occ_bounds, no)
-                && seg_hits_any_occ(cx, cy, cz, mx + hx, y_mid, mz + hz, &OCC.occ_bounds, no);
-
-            if blocked {
+            // 3. occlusion
+            if OCC.drawn > 0 && aabb_hidden(min, max) {
                 OCC.vis_out[i] = 0;
                 occluded += 1;
             } else {

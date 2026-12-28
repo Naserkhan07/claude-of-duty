@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { csmShaderChunk } from './csm.js';
+import { SUNMAP_GLSL } from './sunmap.js';
 
 /**
  * Every lit material in the game gets four things injected into it:
@@ -22,10 +23,7 @@ import { csmShaderChunk } from './csm.js';
  * patched material means a single write per frame updates all of them.
  */
 
-const PATCH_VERSION = 10;
-
-/** Max coarse interior volumes the indirect gate can hold (see OW_ROOMS). */
-export const MAX_ROOMS = 10;
+const PATCH_VERSION = 12;
 
 export class MaterialPatcher {
   constructor(csmUniforms, opts) {
@@ -36,6 +34,8 @@ export class MaterialPatcher {
 
     this.uniforms = {
       ...csmUniforms,
+      owSkyTex: { value: null },
+      owSkyMap: { value: new THREE.Vector4() },
       owAoTex: { value: null },
       owContactTex: { value: null },
       owSsrTex: { value: null },
@@ -61,16 +61,10 @@ export class MaterialPatcher {
       //    and it is what decides the key:fill ratio), y: indirect floor inside
       //    interior volumes, z: live room count, w: unused.
       owIndirect: { value: new THREE.Vector4(1, 1, 0, 0) },
-      // World -> level-space 2D transform: (cos, sin, tx, tz).
-      owRoomXf: { value: new THREE.Vector4(1, 0, 0, 0) },
-      // Coarse interior volumes in level space: (cx, cz, hx, hz) / (y0, y1,,).
-      owRooms: { value: makeVec4Array(MAX_ROOMS) },
-      owRoomsY: { value: makeVec4Array(MAX_ROOMS) },
     };
 
-    this.chunk = csmShaderChunk(opts.cascades, opts.quality, this.shadows);
-    this.rooms = this.uniforms.owRooms.value;
-    this.roomsY = this.uniforms.owRoomsY.value;
+    this.chunk = csmShaderChunk(opts.cascades, opts.quality, this.shadows)
+      + SUNMAP_GLSL();
     this._patched = new WeakSet();
     this.count = 0;
   }
@@ -109,11 +103,11 @@ export class MaterialPatcher {
         '#include <lights_pars_begin>\n' + parsChunk
       );
 
-      // Inject the sun shadow inside the (unrolled) directional light loop.
+      // No cast shadows: the sun only stops at a roof. Hooked inside the (unrolled) directional light loop.
       const dirBegin = THREE.ShaderChunk.lights_fragment_begin.replace(
         'getDirectionalLightInfo( directionalLight, directLight );',
         `getDirectionalLightInfo( directionalLight, directLight );
-        directLight.color *= receiveShadow ? owSunShadow( directionalLight.direction, geometryPosition, geometryNormal ) * owContactShadow( directionalLight.direction ) : 1.0;
+        directLight.color *= owSkySeen( cameraPosition + geometryPosition * mat3( viewMatrix ), inverseTransformDirection( geometryNormal, viewMatrix ) );
         // Micro-shadowing. AO belongs on indirect light, but a cascade texel is
         // tens of centimetres wide and the contact ray only runs along the sun
         // direction, so the last centimetre of a wall/soffit junction gets no
@@ -138,8 +132,17 @@ export class MaterialPatcher {
           // Fast zero-texture analytical sky/street environment reflection (used when
           // fastIbl skips the 16-fetch PMREM CubeUV lookup on integrated GPUs).
           vec3 owRefl = inverseTransformDirection( reflect( -geometryViewDir, geometryNormal ), viewMatrix );
-          float owReflUp = smoothstep( -0.25, 0.55, owRefl.y );
-          vec3 owEnvRefl = mix( owGroundFill * 0.9, owSkyFill * 1.15, owReflUp ) * ( 1.0 - material.roughness * 0.55 );
+          vec3 owEnvRefl;
+          if ( owSkyMap.w > 0.5 ) {
+            // the HDRI itself, blurred by roughness through its mip chain
+            vec2 owAt = vec2( ( atan( owRefl.z, owRefl.x ) - owSkyMap.x ) * 0.15915494 + 0.5,
+              ( asin( clamp( owRefl.y, 0.0, 1.0 ) ) * 0.31830989 - owSkyMap.z ) / ( 0.5 - owSkyMap.z ) );
+            owEnvRefl = textureLod( owSkyTex, owAt, 1.5 + 7.0 * sqrt( material.roughness ) ).rgb * owSkyMap.y;
+            owEnvRefl = mix( owGroundFill * 0.32, owEnvRefl, smoothstep( -0.14, 0.05 + material.roughness * 0.25, owRefl.y ) );
+          } else {
+            owEnvRefl = mix( owGroundFill * 0.9, owSkyFill * 1.15, smoothstep( -0.25, 0.55, owRefl.y ) );
+          }
+          owEnvRefl *= ( 1.0 - material.roughness * 0.4 );
           radiance += owEnvRefl * owIndirect.w;
         }
         #endif
@@ -162,7 +165,8 @@ export class MaterialPatcher {
           // coarse room volume test (see RenderSystem._updateRooms) with an AO
           // term folded in, floored so nothing ever goes black.
           vec3 owWP = cameraPosition + ( geometryPosition * mat3( viewMatrix ) );
-          float owIndoor = owInteriorGate( owWP, owAo );
+          vec3 owWN = inverseTransformDirection( normal, viewMatrix );
+          float owIndoor = owInteriorGate( owWP, owWN, owAo );
 
           // --- two-band hemispheric bounce fill ------------------------------
           // Cool sky above, warm street below — but *gated by the normal*, not
@@ -172,7 +176,6 @@ export class MaterialPatcher {
           // out warmer than the sun that cast them.
           // Occluded with sqrt(AO), never AO: a fill term that AO can drive to
           // zero is not a fill, it is just another way to make a black hole.
-          vec3 owWN = inverseTransformDirection( normal, viewMatrix );
           float owFillAo = sqrt( max( owAo, 0.0 ) );
           float owUp = clamp( owWN.y, -1.0, 1.0 );
           // Cosine-hemisphere visibility of the sky, not a narrow smoothstep:
@@ -189,6 +192,9 @@ export class MaterialPatcher {
           // interior gate and the indirect budget have to bite here or the
           // key:fill ratio is whatever the env map happens to be.
           iblIrradiance *= owIndirect.x * owIndoor;
+          #if defined( RE_IndirectSpecular )
+            radiance *= mix( 0.35, 1.0, owIndoor );
+          #endif
 
           // --- warm sun bounce off whatever the sun is actually hitting ------
           // A single wrap term from the anti-sun hemisphere: the wall in shade
@@ -232,14 +238,9 @@ export class MaterialPatcher {
   }
 }
 
-function makeVec4Array(n) {
-  const a = new Array(n);
-  for (let i = 0; i < n; i++) a[i] = new THREE.Vector4(0, 0, 0, 0);
-  return a;
-}
-
 const EXTRA_PARS = /* glsl */ `
-#define OW_ROOMS ${MAX_ROOMS}
+uniform sampler2D owSkyTex;
+uniform vec4 owSkyMap;
 uniform sampler2D owAoTex;
 uniform sampler2D owContactTex;
 uniform sampler2D owSsrTex;
@@ -251,42 +252,16 @@ uniform vec3 owGroundFill;
 uniform vec2 owFillGain;
 uniform vec4 owFillDir;
 uniform vec4 owIndirect;
-uniform vec4 owRoomXf;
-uniform vec4 owRooms[ OW_ROOMS ];
-uniform vec4 owRoomsY[ OW_ROOMS ];
 
 /**
- * 1 outdoors, -> owIndirect.y deep inside a coarse interior volume.
- *
- * The volumes are the enterable buildings' footprints, tested in LEVEL space
- * (one yaw, so a 2D rotate is enough) by *depth inside the box* rather than by
- * containment: a facade's outer skin sits exactly on the footprint boundary at
- * depth 0 and its inner skin one wall thickness in, so a 6..30 cm feather
- * separates the two faces of the same wall without needing per-room geometry.
+ * 1 under the open sky, -> owIndirect.y deep inside a building. The sky map
+ * knows about roofs, awnings and tight alleys; the AO buffer, where there is
+ * one, adds the small pockets.
  */
-float owInteriorGate( vec3 worldPos, float ao ) {
-  float indoor = 0.0;
-  if ( owIndirect.z > 0.5 ) {
-    float lx = worldPos.x * owRoomXf.x + worldPos.z * owRoomXf.y + owRoomXf.z;
-    float lz = -worldPos.x * owRoomXf.y + worldPos.z * owRoomXf.x + owRoomXf.w;
-    int n = int( owIndirect.z );
-    for ( int i = 0; i < OW_ROOMS; i ++ ) {
-      if ( i >= n ) break;
-      vec4 r = owRooms[ i ];
-      vec4 ry = owRoomsY[ i ];
-      float d = min(
-        min( r.z - abs( lx - r.x ), r.w - abs( lz - r.y ) ),
-        min( worldPos.y - ry.x, ry.y - worldPos.y ) );
-      indoor = max( indoor, smoothstep( 0.06, 0.30, d ) );
-    }
-  }
-  // Even outside a tagged volume, a pocket the sky genuinely cannot see should
-  // not receive full skylight — that is what the AO buffer knows and the room
-  // list does not (arcades, stairwells, under-awning market stalls). Mixed in
-  // at 0.6 so it shapes rather than doubling up as a second AO multiply.
+float owInteriorGate( vec3 worldPos, vec3 worldNormal, float ao ) {
   float aoGate = mix( 1.0, smoothstep( 0.45, 0.98, ao ), 0.6 );
-  float g = min( 1.0 - indoor, aoGate );
-  return mix( owIndirect.y, 1.0, clamp( g, 0.0, 1.0 ) );
+  float sky = owSkySeen( worldPos, worldNormal );
+  return mix( owIndirect.y, 1.0, min( sky, aoGate ) );
 }
 
 float owSampleAO() {

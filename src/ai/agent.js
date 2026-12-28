@@ -20,9 +20,13 @@
  * skeleton to the ragdoll solver with the bullet's impulse.
  */
 
+import { deathPose } from '../avatar/poses.js';
+import { clip as recording } from './motion.js';
 import * as THREE from 'three';
 import { RIG } from './rig.js';
+import { OperatorKit } from './operators.js';
 import { Animator } from './animator.js';
+import { BodyHands } from '../weapons/grips.js';
 
 const STATE = {
   IDLE: 'idle',
@@ -37,7 +41,7 @@ const STATE = {
 
 export { STATE };
 
-const HITBOXES = [
+export const HITBOXES = [
   ['head', 'Head', 'HeadTop', 0.098, 4.0],
   ['torso', 'Spine1', 'Neck', 0.185, 1.0],
   ['torso', 'Hips', 'Spine1', 0.175, 0.9],
@@ -98,13 +102,14 @@ export class Agent {
     this.variantName = opts.variant ?? 'vanguard';
     const def = ai.variant(this.variantName);
     this.def = def;
-    this.scale = def.variant.scale ?? 1;
+    this.scale = (def.variant.scale ?? 1) * (opts.scale ?? 1);
 
     /* ---------------- body ---------------- */
     const { bones, skeleton, root } = RIG.createSkeleton();
     this.bones = bones;
     this.skeleton = skeleton;
     this.mesh = new THREE.SkinnedMesh(def.geometry, def.materials);
+    this._far = false;
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
     this.mesh.frustumCulled = true;
@@ -114,6 +119,17 @@ export class Agent {
     this.group.add(root);
     this.group.add(this.mesh);
     this.mesh.bind(skeleton);
+    OperatorKit.fit(skeleton, def);
+    this.hands = new BodyHands(this.mesh, bones, def);
+    this._detail();
+    def.late?.then((own) => {
+      if (!this.mesh.parent) return;
+      this.def = own;
+      this.hands.fit(own);
+      this._detail();
+      this.mesh.material = own.materials;
+      OperatorKit.fit(skeleton, own);
+    });
     this.group.scale.setScalar(this.scale);
     ai.root.add(this.group);
 
@@ -173,8 +189,18 @@ export class Agent {
     }
 
     /* ---------------- stats ---------------- */
-    this.health = 100;
-    this.maxHealth = 100;
+    this.health = opts.health ?? 100;
+    this.maxHealth = this.health;
+    this.name = opts.name ?? null;
+    /** Run, not stroll, between patrol points (objectives, gas). */
+    this.hurry = !!opts.hurry;
+    /** Seconds left of running somewhere without stopping to fight (out of the gas). */
+    this.marching = 0;
+    /** Who we are fighting: an Agent, or 'player'. */
+    this.foe = null;
+    this._foeTimer = 0;
+    /** Set just before damage lands: 'player', an Agent, or 'gas'. */
+    this.killer = null;
     this.alive = true;
     this.state = STATE.IDLE;
     this.stateTime = 0;
@@ -205,7 +231,7 @@ export class Agent {
     this.magSize = 30;
     this.ammo = this.magSize;
     this.spread = 0.032;
-    this.weaponDamage = 17;
+    this.weaponDamage = opts.damage ?? 17;
     this.aimTarget = new THREE.Vector3();
     this.aimActual = new THREE.Vector3();
     this.aimWeight = 0;
@@ -260,6 +286,11 @@ export class Agent {
   /* frame                                                              */
   /* ================================================================== */
 
+  /** `ui` draws friends blue and enemies red. */
+  get friendly() {
+    return this.team === 0;
+  }
+
   get eye() {
     return this._eye.set(this.position.x, this.position.y + this.eyeHeight, this.position.z);
   }
@@ -274,6 +305,13 @@ export class Agent {
     this.peekTimer -= dt;
     this.repathTimer -= dt;
     this.vaultCooldown -= dt;
+    // fewer triangles once the difference is smaller than a pixel or two
+    const eye = ctx.camera.position;
+    const away = Math.hypot(eye.x - this.position.x, eye.z - this.position.z) * (ctx.camera.fov / 70);
+    if (away > (this._far ? 14 : 16) !== this._far) {
+      this._far = !this._far;
+      this._detail();
+    }
     if (this.lastKnownAge < 1e6) this.lastKnownAge += dt;
 
     // a path the frame budget deferred: ask again before anything else does
@@ -291,9 +329,19 @@ export class Agent {
   /* ================================================================== */
 
   _sense(dt) {
-    const player = this.ai.playerPosition(this._v3);
-    if (!player) return;
+    this._foeTimer -= dt;
+    if (this._foeTimer <= 0 || !this.ai.isHostile(this, this.foe)) {
+      this._foeTimer = 0.35 + (this.id % 5) * 0.04; // staggered between agents
+      this.foe = this.ai.pickFoe(this);
+    }
+    const player = this.foe && this.ai.foePosition(this.foe, this._v3);
     const eye = this.eye;
+    if (!player) {
+      this.targetVisible = false;
+      this.hasTarget = false;
+      this.awareness = Math.max(0, this.awareness - dt * 0.35);
+      return;
+    }
     const to = this._dir.copy(player).sub(eye);
     const dist = to.length();
     let visible = false;
@@ -312,7 +360,7 @@ export class Agent {
     if (visible) {
       // reaction: fast head-on and close, slow at the edge of vision
       const rate = 1 / Math.max(0.12, 0.16 + dist * 0.0075 + (1 - this.alertness) * 0.28);
-      this.awareness = Math.min(1, this.awareness + dt * rate);
+      this.awareness = Math.min(1, this.awareness + dt * rate * (this.foe === 'player' ? (this.ai.playerStealth ?? 1) * (this.ai.skill?.see ?? 1) : 1));
       this.lastKnown.copy(player);
       this.lastKnownAge = 0;
       this.alertness = 1;
@@ -339,7 +387,7 @@ export class Agent {
     }
     // hearing alone never grants a target; it turns the head and the body
     this.awareness = Math.min(0.85, this.awareness + strength * 0.5);
-    if (this.state === STATE.IDLE || this.state === STATE.PATROL) this._setState(STATE.ALERT);
+    if (this.marching <= 0 && (this.state === STATE.IDLE || this.state === STATE.PATROL)) this._setState(STATE.ALERT);
   }
 
   /** Rounds cracking past raise suppression, which drives the flinch + duck. */
@@ -360,6 +408,23 @@ export class Agent {
     if (s !== STATE.COMBAT && s !== STATE.SUPPRESSED) this.peeking = false;
   }
 
+  /** Drop everything, the fight too, and run to `p`. */
+  march(p, seconds = 2) {
+    this.marching = seconds;
+    this.wantFire = false;
+    this.cover = null;
+    this.suppression = 0;
+    this._setState(STATE.PATROL);
+    this.visit(p);
+  }
+
+  /** Make `p` the next place to go. */
+  visit(p) {
+    this.patrolPoints = [p];
+    this.patrolIndex = 1;
+    this._goTo(p);
+  }
+
   _think(dt) {
     const sq = this.squad;
     switch (this.state) {
@@ -372,8 +437,9 @@ export class Agent {
 
       case STATE.PATROL: {
         this.crouch = false;
-        this.desiredSpeed = 1.35;
-        if (this.hasTarget) {
+        this.desiredSpeed = this.marching > 0 ? 5 : this.hurry ? 4.3 : 1.35;
+        this.marching -= dt;
+        if (this.hasTarget && this.marching <= 0) {
           this._enterCombat();
           break;
         }
@@ -819,10 +885,10 @@ export class Agent {
         this.lastKnownAge = 0.4;
       }
     }
-    if (this.state === STATE.IDLE || this.state === STATE.PATROL) this._setState(STATE.ALERT);
+    if (this.marching <= 0 && (this.state === STATE.IDLE || this.state === STATE.PATROL)) this._setState(STATE.ALERT);
 
     if (this.health <= 0) {
-      this.die(point, dir, amount);
+      this.die(point, dir, amount, part === 'head');
       return;
     }
     // hit reaction by region, with the side the round came from
@@ -843,12 +909,13 @@ export class Agent {
     return dx * Math.cos(this.yaw) - dz * Math.sin(this.yaw);
   }
 
-  die(point, dir, amount = 30) {
+  die(point, dir, amount = 30, headshot = false) {
     if (!this.alive) return;
     this.alive = false;
     this.state = STATE.DEAD;
     this.wantFire = false;
     this.animator.enabled = false;
+    if (this.marker) this.marker.visible = false;
     this.ai.cover?.release(this.id);
     if (this.controller) this.phys.removeCharacter(this.controller);
     this.controller = null;
@@ -868,11 +935,23 @@ export class Agent {
     // Own the hand-off: build the capsule spec from the *live* animated pose,
     // hand it to the solver and let it drive the skeleton from here. Setting
     // __ragdoll stops physics creating a second one off our death event.
-    const rd = this._makeRagdoll(impulse, hitPoint);
-    if (rd) {
-      this.__ragdoll = rd;
-      this.ragdoll = rd;
-    }
+    // Someone shot in the body goes down under their own weight: a recorded fall
+    // first, and the solver takes over part way. A blast, or a round to the
+    // head, drops them at once.
+    if (!headshot && amount < 110 && !this.lodIrrelevant && recording('deathBack')) {
+      const front = !dir || dir.x * Math.sin(this.yaw) + dir.z * Math.cos(this.yaw) < 0.2;
+      const an = this.animator;
+      this.fall = { t: 0, dur: front ? 0.62 : 0.95, front };
+      an._sm = Float32Array.from(an.P.d3);
+      an._smHip = an.P.hipOff.clone();
+      an.smooth = 16;
+      an.footIk = false;
+      an.enabled = true;
+      an.custom = deathPose(this.id * 7 + this.ai.agents.length, front);
+      an.customT = 0;
+      an.setState({ clip: 'idle', speed: 0, lean: 0, aimTarget: null, lookTarget: null, aimWeight: 0, suppress: 0 });
+      this.__ragdoll = true; // ours comes when the fall is done
+    } else this._limp(impulse, hitPoint);
     this.ctx.events.emit('actor:death', {
       actor: this,
       point: hitPoint,
@@ -880,6 +959,30 @@ export class Agent {
       headshot: false,
     });
     this.deadTime = 0;
+  }
+
+  _limp(impulse, point) {
+    const rd = this._makeRagdoll(impulse, point);
+    if (!rd) return;
+    this.__ragdoll = rd;
+    this.ragdoll = rd;
+  }
+
+  /** The recorded part of dying. */
+  updateFall(dt) {
+    const f = this.fall;
+    if (!f) return;
+    const an = this.animator;
+    f.t += dt;
+    an.customT = f.t;
+    an.update(dt, this.ctx.time.elapsed);
+    if (f.t < f.dur) return;
+    this.fall = null;
+    an.enabled = false;
+    const s = f.front ? -1.1 : 0.3;
+    this.velocity.set(Math.sin(this.yaw) * s, 0, Math.cos(this.yaw) * s);
+    this.group.updateMatrixWorld(true);
+    this._limp(null, null);
   }
 
   /**
@@ -954,6 +1057,7 @@ export class Agent {
     an.setState({
       clip,
       speed: this.speed,
+      dir: Math.atan2(Math.sin(this._heading() - this.yaw), Math.cos(this._heading() - this.yaw)),
       crouch: this.crouch,
       aimTarget: this.aimTarget,
       lookTarget: this.hasTarget || this.lastKnownAge < 4 ? this.lastKnown : this.aimTarget,
@@ -983,6 +1087,8 @@ export class Agent {
     this._animAccum = 0;
   }
 
+  _heading() { return this.speed > 0.25 ? Math.atan2(this._steer.x, this._steer.z) : this.yaw; }
+
   /** Push the hit capsules onto the animated skeleton. */
   syncHitboxes() {
     if (!this.alive) return;
@@ -999,7 +1105,15 @@ export class Agent {
     }
   }
 
+  /** Near or far model. Near ones get the sculpted hands, closed on their rifle, unless the body came with its own. */
+  _detail() {
+    const d = this.def, hands = !this._far && d.bare && !d.variant.unarmed && this.hands.hold(this.ctx.peek('weapons'), d.variant.weapon === 'ak' ? 'smg' : 'rifle', d.glove);
+    this.hands.mesh.visible = !!hands;
+    this.mesh.geometry = this._far ? d.far : hands ? d.bare : d.geometry;
+  }
+
   dispose() {
+    this.hands.dispose();
     if (this.controller) this.phys?.removeCharacter(this.controller);
     for (const c of this.colliders) this.phys?.removeCollider(c);
     this.colliders.length = 0;

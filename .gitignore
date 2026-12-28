@@ -17,3 +17,4 @@ revcrops/
 
 # Rust build output (the built module lives in public/)
 rust-core/target/
+release/

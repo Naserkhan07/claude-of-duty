@@ -237,6 +237,9 @@ export function buildBuilding(A, rng, spec) {
       { masks: [0.1, 0.95, 0.9] }
     );
     A.box('concrete', top.x, coreH / 2, top.z, cw, coreH, cd);
+    // The core is opaque with no openings, so it is what occlusion culling may
+    // trust; the facades in front of it have windows you can see through.
+    info.occluder = { x: top.x, y: 0, z: top.z, w: cw, d: cd, h: coreH, shrink: 0.02, top: 0.02 };
     for (let f = 0; f <= floors; f++) {
       const fs = floorSpec(spec, Math.min(f, floors - 1));
       const fy = f === 0 ? 0.1 : info.floorY[f] ?? y;

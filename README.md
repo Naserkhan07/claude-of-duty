@@ -2,39 +2,78 @@
 
 Get updates [here](https://shumer.dev/newsletter).
 
-A first-person shooter built in the browser with Three.js r180 and WebGL2. Roughly
-55k lines across 11 subsystems, written by a fleet of AI agents under orchestration.
-
-**There are no art assets.** Every texture, mesh, animation and sound is generated
-procedurally at load time from code. No models, no HDRIs, no image files, no audio
-files. The only runtime dependency is `three`.
+A first-person shooter built in the browser with Three.js r180 and WebGL2: battle
+royale on a large map, eight smaller modes on four arena maps, squads, vehicles,
+loadouts and a lobby. The only runtime dependency is `three`.
 
 ```bash
 npm install
 npm run dev          # http://127.0.0.1:5173
+
+npm run build        # to play with friends:
+npm start            # prints the addresses others on your network can open
 ```
 
-Click the canvas to lock the cursor. WASD move, mouse aim, LMB fire, RMB ADS,
-R reload, Shift sprint, Ctrl crouch, Space jump, Q/E lean, Esc release.
+3D models, surfaces and the sky are built in Blender by the scripts in
+`tools/blender` and live in `public/models`. Soldiers and their rifles are adapted
+from CC BY models, and character animation was generated offline with NVIDIA
+MotionBricks and Kimodo: see [`public/models/CREDITS.md`](public/models/CREDITS.md). Sound is
+still synthesised in code.
+
+## Builds
+
+- Windows: `node tools/package/windows.mjs` makes `release/ClaudeOfDuty-Windows`.
+  `ClaudeOfDuty.exe` opens the game in its own window using Edge or Chrome.
+- Android: `node tools/package/android/build.mjs <build-tools> <platform>` makes
+  `release/ClaudeOfDuty.apk` from two folders of Google's Android SDK.
+
+Phones get on-screen controls. Add `?touch=1` to try them on a computer with a
+touch screen, `?q=low|medium|high|ultra` to pick the picture quality.
+
+## Controls
+
+| | |
+|---|---|
+| Move, sprint, jump | WASD, Shift, Space |
+| Dive | sprint, then Z |
+| Swim up, down | Space, C |
+| Crouch or slide, prone, lean | Ctrl or C, Z, Q and E |
+| Fire, aim, reload, swap | left mouse, right mouse, R, 1 / 2 / Tab |
+| Knife, grenade, tactical | V, G, H |
+| Loot, get in a vehicle, buy station | F |
+| Armour plate, sensor sweep, medkit, energy drink (battle royale) | 4, 5, 6, 7 |
+| Map with landing spot, inventory (battle royale) | M, N |
+| Look around without turning, in third person | left Alt |
+| Third person, emotes | P, J then 1 to = |
+| Fire mode, inspect, torch, ping | B, I, T, X |
+| Lobby | Esc, or M outside battle royale |
+
+## Modes
+
+Battle Royale, Resurgence, Team Deathmatch, Domination, Hardpoint, Kill Confirmed,
+Free-for-All, Gun Game and Outbreak. Battle royale has a plane drop, parachutes,
+loot by rarity, helmets and backpacks in three levels, contracts, cash, buy stations, a shrinking gas circle and a
+one-on-one fight for a second chance. Up to 12 soldiers fight for real at any
+moment; the rest of the forty are simulated until you get near them.
 
 ## What's in it
 
-| subsystem | what it does |
+| directory | what it does |
 |---|---|
-| `render` | HDR pipeline, cascaded shadow maps in a `sampler2DArray` with texel snapping and PCSS contact hardening, MRT depth/normal/velocity prepass, GTAO, TAA with YCoCg variance clipping, tile-dilated motion blur, Karis bloom pyramid, GPU EV100 metering, procedural 33³ grade LUT, AgX composite |
-| `materials` | GPU texture forge: 19 procedural surfaces (concrete, brick, plaster, asphalt, sand, rusted/painted/brushed metal, wood, fabric, burlap, glass…), periodic noise so everything tiles seamlessly, Sobel height→normal, parallax occlusion mapping, triplanar projection, curvature-driven edge wear |
-| `sky` | Atmospheric scattering, time of day, PMREM environment generation, volumetric fog and light shafts |
-| `world` | ~120×120 m market street: modular building kit with real wall thickness, enterable interiors, several hundred instanced props |
-| `physics` | Written from scratch, no library. Binned-SAH BVH (29k tris → 14k nodes in 22 ms, 0.25 µs/raycast), swept-capsule character controller with a 5-plane crease stack, impulse rigid bodies with CCD, PBD ragdolls, multi-layer bullet penetration |
-| `player` | Movement state machine, slide/mantle/lean, camera feel |
-| `weapons` | Procedural weapon geometry, viewmodel rig, ADS, spring recoil, procedural reloads, ballistics with travel time and drop |
-| `fx` | GPU particles, decals, tracers, muzzle flash, explosions |
-| `ai` | Skinned soldiers, navmesh pathing, perception, cover behaviour, ragdoll death |
-| `ui` | DOM/CSS HUD: crosshair, hitmarkers, minimap, compass, killfeed |
-| `audio` | Web Audio synthesis — no sound files. Layered weapon fire, convolution reverb, HRTF spatialisation, occlusion |
+| `render` | HDR pipeline, depth/normal/velocity prepass, TAA, bloom, metering, colour grade, planar reflections (`mirror.js`), automatic resolution (`governor.js`). There are no real-time shadows: shading is baked into the models |
+| `world` | the five maps, built from Blender wall bays, props and landmarks (`city.js`), with hidden-object culling, distance versions and instancing |
+| `materials` | the shared world surface material, foliage with wind, vehicle paint, plus the older texture forge that parts of the guns still use |
+| `physics` | from scratch: BVH raycasts, capsule controller, rigid bodies, ragdolls, bullet penetration. Rust compiled to WebAssembly |
+| `player`, `avatar` | movement, camera feel, third person, stances and emotes |
+| `weapons` | first-person guns and hands, aiming, recoil, reloads, ballistics |
+| `ai` | 50 operators, navigation, perception, cover, squads, recorded motion |
+| `vehicles` | quad, buggy, field car, sedan, armoured 4x4, truck, helicopter, boat |
+| `game` | modes, battle royale, loot, contracts, squad, loadouts and perks, progress |
+| `ui` | HUD, minimap, lobby (`frontend.js`, `stage.js`), end screens |
+| `net` | online Team Deathmatch, Free-for-All and Gun Game; `server/` keeps the score and checks every hit |
+| `fx`, `sky`, `audio` | particles and explosions, sky and haze, synthesised sound |
 
-`ARCHITECTURE.md` is the contract the agents worked against: subsystem interface,
-directory ownership, the cross-subsystem event vocabulary, and shared surface types.
+`ARCHITECTURE.md` is the contract between these systems.
 
 ## Tooling
 
@@ -48,6 +87,11 @@ The interesting part of this repo is arguably the harness, not the game.
 | `tools/imagediff.mjs` | Per-pixel gate. Exits non-zero if any pixel moved |
 | `tools/profile.mjs` | Gameplay profiler at real device pixel ratio. Frame-time *distribution* and hitch attribution via per-frame WebGL program counts |
 | `tools/playtest.mjs` | Scripted movement/fire smoke test |
+| `tools/occlusion-check.mjs` | Draws every map with and without hidden-object culling and counts wrong pixels |
+| `tools/bake-ground.mjs` | Saves the ground paint of each map. Run it after changing roads, lakes or hills |
+| `tools/blender/*.py` | Build every model, surface and picture in `public/models` |
+| `tools/motion/*.py` | Turn key poses into the recorded animations (needs the MotionBricks model, not included) |
+| `tools/kaggle/*.py` | Make operator bodies on a free Kaggle GPU: `notebook.py` writes the notebook to load there, `tools/blender/people.py` fits the results to the game's skeleton |
 
 Two findings worth recording, because both invalidated earlier measurements:
 
@@ -64,7 +108,13 @@ which is bit-identical and is what makes `imagediff.mjs` a usable gate.
 
 ## Performance
 
-Measured on an Apple silicon laptop at 1512×982, DPR 2 (3.34 MP internal), `ultra` preset,
+Intel UHD 620 laptop graphics, plugged in, 1280x720, turning on the spot with
+soldiers around: battle royale 43 fps on medium and 52 on low, Karkh Market 36 and
+52. On battery the same laptop is much slower. The big map opens in about 18 s
+with nothing cached, mostly the graphics driver compiling shaders.
+
+The figures below are from the original version, before the maps, soldiers and
+modes were rebuilt. Measured on an Apple silicon laptop at 1512×982, DPR 2 (3.34 MP internal), `ultra` preset,
 3 runs, gameplay in motion with AI and firing active:
 
 | | before optimization | after |
@@ -86,30 +136,18 @@ otherwise shifted output.
 
 ## Honest assessment
 
-The goal was to match a modern Call of Duty. **It does not.**
+It does not look like a modern Call of Duty, which has far larger models and
+textures and hardware ray tracing. What to know:
 
-Eleven independent adversarial critics scored the frames against that bar. Scores
-went 3.59 → 4.14 → 4.05 → **5.05** out of 10. Two shots reached "CLOSE"; the rest
-remain "AMATEUR". In a blind A/B, **every critic in every round picked the real Call
-of Duty frame.**
+- Online rooms share players' positions, looks, chat and pings only. Players cannot
+  hurt each other yet, and vehicles, loot, gas and bots run separately for each one.
+- Without real-time shadows, moving things sit less firmly on the ground.
+- Pistol, shotgun and sniper rifle are still the older code-built models.
+- Emotes play in matches, not in the lobby.
+- `src/world/{ground,buildings,interiors,props,dressing,kit}.js`, `src/ai/{soldier,parts,sculpt}.js`
+  and `src/ui/neonLobby.js` are from the original version and are no longer used.
 
-Where it falls short, specifically:
-
-- **Hands.** Blocky finger slabs that don't convincingly grip the weapon.
-- **Material richness.** Surfaces read as procedural noise rather than photographed
-  reality at close range — the ceiling of generating texture from code.
-- **Characters.** Enemies read as mannequins at distance.
-- **Indirect light.** An approximation, not real GI.
-- **Frame rate.** 28–30 fps at Retina. The art passes tripled geometry cost
-  (5.9M → 11.3M triangles) and optimization recovered about half.
-
-A known root cause remains unfixed: the viewmodel light rig in `render/index.js`
-delivers roughly 20× the irradiance per unit albedo that the world does — a plain
-*black* material in the view scene renders at L=110 against a background of 91,
-purely from F0=0.04. Every weapon albedo is cheated to a third of physical to
-compensate, which caps material separation on the most-looked-at object in the game.
-
-## Process note
+## Process note (original version)
 
 Sequential single-owner passes beat parallel fan-out decisively. Three rounds of six
 agents each owning one directory moved the score +0.46 and left frame-ruining defects

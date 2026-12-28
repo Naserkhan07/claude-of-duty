@@ -4,6 +4,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "start": "node server/index.mjs",
     "preview": "vite preview --port 4173",
     "shot": "node tools/capture.mjs"
   },

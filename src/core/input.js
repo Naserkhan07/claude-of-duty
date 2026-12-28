@@ -49,6 +49,8 @@ export class Input {
     this.frozen = false;
 
     this.gamepadIndex = null;
+    /** On-screen stick (src/ui/touch.js). */
+    this.touch = { x: 0, y: 0 };
     this.stick = { moveX: 0, moveY: 0, lookX: 0, lookY: 0 };
 
     this._bound = {
@@ -264,8 +266,8 @@ export class Input {
   moveVector(out = { x: 0, y: 0 }) {
     let x = (this.action('right') ? 1 : 0) - (this.action('left') ? 1 : 0);
     let y = (this.action('forward') ? 1 : 0) - (this.action('back') ? 1 : 0);
-    x += this.stick.moveX;
-    y -= this.stick.moveY;
+    x += this.stick.moveX + this.touch.x;
+    y += this.touch.y - this.stick.moveY;
     const len = Math.hypot(x, y);
     if (len > 1) {
       x /= len;

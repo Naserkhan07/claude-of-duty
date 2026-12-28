@@ -65,6 +65,10 @@ export class MySystem {
 | `fx` | `src/fx/` | GPU particles, muzzle flash, tracers, impacts, decals, smoke, blood, shells |
 | `ai` | `src/ai/` | enemy characters, navigation, perception, cover selection, combat behaviour |
 | `ui` | `src/ui/` | HUD, crosshair, hitmarkers, damage indicators, ammo, killfeed, menus |
+| `avatar` | `src/avatar/` | the player's own body, third-person camera, stances, emotes |
+| `vehicles` | `src/vehicles/` | everything you can drive |
+| `modes` | `src/game/` | game modes, battle royale, loot, contracts, loadouts, saved progress |
+| `net` | `src/net/` | rooms and other players |
 | `audio` | `src/audio/` | synthesized weapon/foley audio, spatialisation, reverb, occlusion, mix |
 
 Shared, owned by the lead (do not edit): `src/core/`, `src/main.js`,
@@ -92,6 +96,22 @@ Emit and listen via `ctx.events`. Payloads are plain objects. The canonical set:
 | `resize` | `{ width, height }` | engine |
 
 If you need an event that is not listed, add a row here in the same commit.
+
+## Models, motion and maps
+
+- Models are `.owm` packs written by `tools/blender/pack.py` and read by
+  `src/core/models.js`. World parts go through `Batch` in `src/materials/world.js`,
+  so everything static shares one material.
+- Maps are seeded by name. Never draw from `ctx.rng` while building one, or players
+  in the same room stop having the same map.
+- Ground paint is baked (`tools/bake-ground.mjs`). A stale file is noticed at load
+  and painted again, slowly.
+- Character movement plays recordings through `src/ai/motion.js`; `src/ai/clips.js`
+  only adds aim, recoil and hits on top.
+- No real-time shadows. Moving objects use matte finishes, because world paint is
+  worked out from position and would swim across them.
+- `src/main.js` awaits at top level: never `import()` a chunk that shares `three`
+  during start-up, the production build deadlocks.
 
 ## Surface types
 

@@ -448,7 +448,7 @@ export class FxSystem {
     if (!e || e.fx === false || !e.origin || !e.dir) return;
     this.now = this.ctx.time.elapsed;
     this._camPos.setFromMatrixPosition(this.ctx.camera.matrixWorld);
-    const firstPerson = this._camPos.distanceToSquared(e.origin) < 2.25;
+    const firstPerson = !e.world && this._camPos.distanceToSquared(e.origin) < 2.25;
     this.muzzleFlash({
       position: e.origin,
       direction: e.dir,
@@ -672,6 +672,28 @@ export class FxSystem {
     this.hazeSys.emit(this.now, x, y, z, radius, grow, life, strength, P.RING, this.rng.float());
   }
 
+  /** A short fountain of hot sparks from the ground. */
+  sparks(x, y, z) {
+    const rng = this.rng;
+    for (let i = 0; i < 26; i++) {
+      const s = resetSpawn();
+      const a = rng.float() * Math.PI * 2;
+      const out = rng.range(0.2, 1.7);
+      s.x = x; s.y = y; s.z = z;
+      s.vx = Math.cos(a) * out; s.vy = rng.range(2.5, 6.5); s.vz = Math.sin(a) * out;
+      s.tile = P.STREAK;
+      s.size0 = rng.range(0.035, 0.07); s.size1 = s.size0 * 0.4;
+      s.stretch = 1.1;
+      s.life = rng.range(0.6, 1.3);
+      s.delay = rng.range(0, 0.7);
+      s.drag = 0.9; s.gravity = -9;
+      s.r0 = 1; s.g0 = 0.62; s.b0 = 0.2; s.i0 = rng.range(8, 18);
+      s.r1 = 1; s.g1 = 0.25; s.b1 = 0.03; s.i1 = 0.4;
+      s.flags = 1; s.alphaCurve = 0.6; s.soft = 0.06; s.seed = rng.float();
+      this.emitAdd(s);
+    }
+  }
+
   addSmokeColumn(x, y, z, o) {
     return this.ambience.addColumn(x, y, z, o);
   }
@@ -759,8 +781,8 @@ export class FxSystem {
     const rng = this.rng;
     const cam = this.ctx.camera;
     const ph = this.physics;
-    const x = cam.position.x;
-    const z = cam.position.z;
+    const x = e.position?.x ?? cam.position.x; // third person: not under the camera
+    const z = e.position?.z ?? cam.position.z;
     let y = cam.position.y - UNITS.playerHeight + UNITS.eyeOffset;
     if (ph?.groundHeight) {
       const gy = ph.groundHeight(x, z, cam.position.y + 1);

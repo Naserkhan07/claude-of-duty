@@ -155,12 +155,13 @@ export function wasmNavFindPath(start, goal, maxNodes, rawOut) {
   return len;
 }
 
-export function wasmInitOccluders(occBoundsF32) {
+/** `boxes` holds 8 floats per occluder: centre xyz, half extents xyz, cos(yaw), sin(yaw). */
+export function wasmInitOccluders(boxes) {
   if (!_wasm) return false;
-  const count = (occBoundsF32.length / 6) | 0;
+  const count = (boxes.length / 8) | 0;
   _wasm.init_occluders(count);
   views();
-  if (count > 0) _f32.set(occBoundsF32.subarray(0, count * 6), _wasm.occ_bounds_ptr() >>> 2);
+  if (count > 0) _f32.set(boxes.subarray(0, count * 8), _wasm.occ_bounds_ptr() >>> 2);
   return true;
 }
 
@@ -173,15 +174,27 @@ export function wasmInitChunks(chunkBoundsF32) {
   return true;
 }
 
+const _cull = { occluded: 0, visPtr: 0, u8: null };
+
 /**
- * Compute per-chunk frustum + distance + building wall occlusion inside Rust WASM.
- * Returns a Uint8Array slice (1 = visible, 0 = culled) or null if WASM not loaded.
+ * Rasterise the occluders into the software depth buffer and test every chunk
+ * against frustum, distance and occlusion. `cam12` is right xyz, up xyz,
+ * forward xyz, tan(half fov x), tan(half fov y), near.
+ * Returns null when the kernel is not loaded (the caller then draws everything).
  */
-export function wasmCullChunks(cx, cy, cz, maxDistSq, planes24) {
-  if (!_wasm || typeof _wasm.cull_chunks !== 'function') return null;
+export function wasmCullChunks(cx, cy, cz, maxDistSq, planes24, cam12) {
+  if (!_wasm || typeof _wasm.occ_cam_ptr !== 'function') return null;
   views();
   _f32.set(planes24, _wasm.occ_planes_ptr() >>> 2);
-  const occluded = _wasm.cull_chunks(cx, cy, cz, maxDistSq);
+  _f32.set(cam12, _wasm.occ_cam_ptr() >>> 2);
+  _cull.occluded = _wasm.cull_chunks(cx, cy, cz, maxDistSq);
   views();
-  return { occluded, visPtr: _wasm.occ_vis_ptr(), u8: _u8 };
+  _cull.visPtr = _wasm.occ_vis_ptr();
+  _cull.u8 = _u8;
+  return _cull;
+}
+
+/** Is this world AABB fully hidden behind walls in the current frame's buffer? */
+export function wasmAabbHidden(x0, y0, z0, x1, y1, z1) {
+  return _wasm?.occ_test_aabb ? _wasm.occ_test_aabb(x0, y0, z0, x1, y1, z1) === 1 : false;
 }

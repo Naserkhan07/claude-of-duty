@@ -1,49 +1,47 @@
 import { el, setText, setStyle, damp, ease } from './util.js';
-import { mountNeonLobby } from './neonLobby.js';
+import { Frontend } from './frontend.js';
+import { choices } from '../game/loadouts.js';
 
-/**
- * Wraps the full NEON RECON 3D Lobby & all 16 attached pages inside the game UI lifecycle.
- */
+/** Opens and closes the menus, and turns the choices made there into a match. */
 export class DeployLobby {
   constructor(parent, ctx) {
     this.ctx = ctx;
     this.open = false;
     this._deploying = false;
-    this.neon = mountNeonLobby({
-      parent,
-      ctx,
-      onDeploy: (cfg) => this._handleDeploy(cfg),
-    });
-    this.neon.setActive(false);
+    this.front = new Frontend(parent, ctx, () => this.deploy());
+    this._want = false;
   }
 
-  async _handleDeploy({ mapId, modeId, weaponId, skinId, botCount }) {
+  async deploy() {
     if (!this.open || this._deploying) return;
     this._deploying = true;
+    const { ctx } = this;
     try {
-      const world = this.ctx.peek('world');
-      if (world && mapId && world.mapId !== mapId) {
-        await world.loadMap(mapId);
+      const royale = choices.mode === 'br' || choices.mode === 'resurgence';
+      const map = royale ? 'warzone' : choices.map;
+      const world = ctx.peek('world');
+      if (world && world.mapId !== map) await world.loadMap(map);
+      ctx.peek('ai')?.setBotCount?.(choices.bots);
+      this.front.tick('Fitting your guns');
+      ctx.peek('modes')?.fitGuns();
+      ctx.peek('weapons').setFinishes((id) => ctx.get('modes').profile.finishOf(id));
+      ctx.peek('avatar')?.setLook?.(choices.chara, choices.outfit);
+      const w = ctx.peek('weapons');
+      if (w) {
+        w.preferred = choices.current.primary; // drawn when the match starts
       }
-      const modes = this.ctx.peek('modes');
-      if (modes && modeId) modes.setMode?.(modeId);
-      const ai = this.ctx.peek('ai');
-      if (ai && botCount) ai.setBotCount?.(botCount);
-      const wp = this.ctx.peek('weapons');
-      if (wp) {
-        if (weaponId) wp.setWeaponImmediate?.(weaponId);
-        if (skinId) wp.setSkin?.(skinId);
-      }
+      // last: it reads the bot count, the class and the finish set above
+      ctx.peek('modes')?.setMode?.(choices.mode);
     } catch (err) {
       console.warn('[lobby] deploy prep error', err);
     }
     this._deploying = false;
-    this._finishDeploy();
+    this._leave();
   }
 
-  _finishDeploy() {
-    this.open = false;
-    this.neon.setActive(false);
+  _leave() {
+    this.open = this._want = false;
+    this.front.show(false);
     this.ctx.peek('render')?.setLobbyStage?.(null);
     const t = this.ctx.time;
     if (t) t.scale = 1;
@@ -56,23 +54,9 @@ export class DeployLobby {
     this.ctx.events?.emit?.('ui:lobby', { open: false });
   }
 
-  openPage(id) {
-    return this.neon.openPage(id);
-  }
-
-  closePage() {
-    return this.neon.closePage();
-  }
-
-  get stage() {
-    return this.neon;
-  }
-
   show() {
     if (this.open) return;
-    this.open = true;
-    this.neon.setActive(true);
-    this.ctx.peek('render')?.setLobbyStage?.({ active: true, skipEngineRender: true });
+    this.open = this._want = true;
     document.exitPointerLock?.();
     const t = this.ctx.time;
     if (t) t.scale = 0;
@@ -80,29 +64,21 @@ export class DeployLobby {
     this.ctx.events?.emit?.('ui:lobby', { open: true });
   }
 
-  deploy() {
-    if (!this.open) return;
-    const s = this.neon.getState?.() ?? {};
-    const modeId = s.mode === 'ranked' ? 'domination' : s.mode === 'dropzone' ? 'br' : 'tdm';
-    const botCount = s.mode === 'outbreak' ? 14 : (s.bots || 8);
-    const WEAPON_MAP = { vx9: 'rifle', hal: 'sniper', wasp: 'smg', ogre: 'lmg', kr9: 'ak', moss: 'shotgun', fenn: 'suppressed', bulwark: 'pistol' };
-    const SKIN_MAP = { std: 'default', ace: 'gold_ops', ember: 'crimson_carbon', frost: 'arctic_digital', regatta: 'emerald_viper', void: 'obsidian_chrome' };
-    this._handleDeploy({
-      mapId: s.map || 'market',
-      modeId,
-      weaponId: WEAPON_MAP[s.equip] || 'rifle',
-      skinId: SKIN_MAP[s.skin] || 'default',
-      botCount,
-    });
-  }
-
   sync() {}
 
-  update() {}
+  update(dt) {
+    // the figures need the soldiers' models, which arrive after this system starts
+    if (this._want && this.ctx.peek('ai')?.kit && this.ctx.peek('modes')?.profile && this.ctx.peek('world')?.parts) {
+      this._want = false;
+      this.front.show(true);
+      this.ctx.peek('render')?.setLobbyStage?.({ place: (cam) => this.front.stage.place(cam) });
+    }
+    if (this.open && !this._want) this.front.update(Math.min(dt || 0, 0.05));
+  }
 
   dispose() {
     this.ctx.peek('render')?.setLobbyStage?.(null);
-    this.neon.dispose();
+    this.front.dispose();
   }
 }
 

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { Accum, trs } from './util.js';
 import { PALETTE } from './palette.js';
-import { wasmInitOccluders, wasmInitChunks, wasmCullChunks } from '../core/wasm.js';
+import { wasmInitOccluders, wasmInitChunks, wasmCullChunks, wasmAabbHidden } from '../core/wasm.js';
 
 /**
  * WORLD — the assembler.
@@ -26,6 +26,7 @@ const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
 const _m = new THREE.Matrix4();
 const _vp = new THREE.Matrix4();
 const _planes = new Float32Array(24);
+const _cam12 = new Float32Array(12);
 const _frustum = new THREE.Frustum();
 const _xm = new THREE.Matrix4();
 const _v = new THREE.Vector3();
@@ -34,16 +35,8 @@ const _q = new THREE.Quaternion();
 const _one = new THREE.Vector3(1, 1, 1);
 const _UP = new THREE.Vector3(0, 1, 0);
 
-/**
- * Spatial bucket size for chunked instance clouds (frustum culling + LOD).
- * Sized so a 120 m map splits into a handful of buckets: finer chunking culls a
- * little better but multiplies draw calls through the prepass and four shadow
- * cascades, which is the wrong trade at this map size.
- */
-const CHUNK = 128;
-
 export class Assembler {
-  constructor({ materials, rng, render }) {
+  constructor({ materials, rng, render, cell = 64, splitTris = 5000 }) {
     this.materials = materials;
     this.rng = rng;
     this.render = render;
@@ -58,6 +51,12 @@ export class Assembler {
     this.lodGroups = [];
     this._lastCullPos = new THREE.Vector3(1e9, 1e9, 1e9);
     this._occMeshes = [];
+    /** Side of a culling cell in metres, and the batch size worth splitting. */
+    this.cell = cell;
+    this.splitTris = splitTris;
+    this.occlusionEnabled = true;
+    /** Stretches or shrinks every near/far model switch (userData.owNear / owFar). */
+    this.lodScale = 1;
     this._cullIdx = 0;
     this._cullPending = false;
     this.lodStats = { occluded: 0, visibleChunks: 0, totalChunks: 0 };
@@ -141,29 +140,15 @@ export class Assembler {
   /** Merge transformed geometry into lean West/East + Z-band spatial chunks for low draw calls + WASM occlusion culling. */
   add(key, geo, matrix = null, opts = null) {
     const xm = this._x(matrix);
+    // Square cells, so a chunk is small enough to actually hide behind a building.
+    // Unplaced geometry (the ground sheets) stays whole.
     let bucket = key;
-    if (opts?.detail) {
-      const z = xm ? xm.elements[14] : 0;
-      const sz = z >= 12 ? 2 : z >= -16 ? 1 : 0;
-      bucket = `${key}#d${sz}`;
-    } else if (matrix && xm && key !== 'sand' && key !== 'road_dust') {
-      const x = xm.elements[12];
-      const z = xm.elements[14];
-      const sz = z >= 12 ? 2 : z >= -16 ? 1 : 0;
-      if (
-        key === 'plaster_cream' ||
-        key === 'plaster_sand' ||
-        key === 'plaster_blue' ||
-        key === 'plaster_pink' ||
-        key === 'concrete' ||
-        key === 'brick' ||
-        key === 'wood_dark'
-      ) {
-        const sx = x >= 0 ? 1 : 0;
-        bucket = `${key}#s${sx}${sz}`;
-      } else {
-        bucket = `${key}#z${sz}`;
-      }
+    if (matrix && xm && key !== 'sand' && key !== 'road_dust') {
+      const ix = Math.floor(xm.elements[12] / this.cell);
+      const iz = Math.floor(xm.elements[14] / this.cell);
+      bucket = `${key}#${opts?.detail ? 'd' : 's'}${ix},${iz}`;
+    } else if (opts?.detail) {
+      bucket = `${key}#d`;
     }
     let entry = this._static.get(bucket);
     if (!entry) {
@@ -353,9 +338,20 @@ export class Assembler {
     return this;
   }
 
+  /**
+   * Take over a finished mesh (terrain, water) in world space. It is culled like
+   * any other batch unless it asks to stay with `userData.owAlways`.
+   */
+  own(mesh) {
+    mesh.updateMatrix();
+    (this._owned ??= []).push(mesh);
+    return this;
+  }
+
   // ------------------------------------------------------------- finalize --
   /** Build the meshes, add them to `root`, register collision with physics. */
   finalize(root, physics) {
+    this.city?.finish();
     // --- merged static geometry ---
     for (const entry of this._static.values()) {
       const { key, detail, cullable, acc } = entry;
@@ -384,6 +380,17 @@ export class Assembler {
       this.stats.drawCalls++;
     }
 
+    for (const mesh of this._owned ?? []) {
+      root.add(mesh);
+      this.meshes.push(mesh);
+      if (!mesh.userData.owAlways) {
+        mesh.userData.owWorldBox = mesh.boundingBox ?? mesh.geometry.boundingBox;
+        this._occMeshes.push(mesh);
+      }
+      this.stats.staticTris += mesh.geometry.index.count / 3;
+      this.stats.drawCalls++;
+    }
+
     // --- instanced props ---
     for (const p of this._protos.values()) {
       const n = p.matrices.length;
@@ -394,11 +401,12 @@ export class Assembler {
       const buckets = new Map();
       // Partition prop batches into 2D spatial quadrants so frustum & occlusion culling
       // skip behind-camera and behind-wall prop clouds cleanly.
-      const splitThresh = p.maxDist > 0 && p.maxDist < 42 ? 180 : 9999;
-      if (p.chunk && n > splitThresh) {
+      // Only batches heavy enough to be worth an extra draw call are split.
+      const protoTris = (p.geo.index ? p.geo.index.count : p.geo.getAttribute('position').count) / 3;
+      if (p.chunk && n >= 6 && n * protoTris > this.splitTris) {
         for (let i = 0; i < n; i++) {
           const m = p.matrices[i];
-          const k = (m.elements[12] >= 0 ? 1 : 0) | (m.elements[14] >= 0 ? 2 : 0);
+          const k = `${Math.floor(m.elements[12] / this.cell)},${Math.floor(m.elements[14] / this.cell)}`;
           let b = buckets.get(k);
           if (!b) buckets.set(k, (b = []));
           b.push(i);
@@ -518,21 +526,24 @@ export class Assembler {
     return this;
   }
 
-  /** Upload conservative solid building/wall occluder AABBs (world space) to Rust WASM. */
-  setOccluders(occluderBoxes) {
-    const arr = new Float32Array(occluderBoxes.length * 6);
-    for (let i = 0; i < occluderBoxes.length; i++) {
-      const b = occluderBoxes[i];
-      const o = i * 6;
-      arr[o] = b.min.x;
-      arr[o + 1] = b.min.y;
-      arr[o + 2] = b.min.z;
-      arr[o + 3] = b.max.x;
-      arr[o + 4] = b.max.y;
-      arr[o + 5] = b.max.z;
-    }
+  /**
+   * Upload solid occluder boxes to the WASM depth rasteriser. Each is
+   * { x, y, z, hx, hy, hz, yaw } in WORLD space and must sit INSIDE the wall it
+   * stands for: anything outside the real wall would hide visible geometry.
+   */
+  setOccluders(boxes) {
+    const arr = new Float32Array(boxes.length * 8);
+    boxes.forEach((b, i) => {
+      arr.set([b.x, b.y, b.z, b.hx, b.hy, b.hz, Math.cos(b.yaw), Math.sin(b.yaw)], i * 8);
+    });
+    this.occluders = boxes;
     this._occOccluders = arr;
     wasmInitOccluders(arr);
+  }
+
+  /** True when a world-space box is hidden behind walls this frame. */
+  isHidden(x0, y0, z0, x1, y1, z1) {
+    return this.occlusionEnabled && wasmAabbHidden(x0, y0, z0, x1, y1, z1);
   }
 
   syncWasm() {
@@ -541,9 +552,9 @@ export class Assembler {
   }
 
   /**
-   * True forward-frustum + wall-occlusion culling via Rust WASM (zero pop-in in front of eyes):
-   * - Everything visible inside the camera cone stays 100% solid while panning.
-   * - Chunks behind the camera, behind solid buildings/walls, or beyond horizon cutoff are culled.
+   * Frustum + distance + wall-occlusion culling in Rust WASM. Must run after the
+   * camera has its final transform for the frame. Conservative by construction
+   * (see rust-core/src/lib.rs); `tools/occlusion-check.mjs` proves it per pixel.
    */
   updateLod(camera, maxViewDist = 112) {
     const cx = camera.position.x;
@@ -563,7 +574,12 @@ export class Assembler {
         _planes[o + 2] = pl[i].normal.z;
         _planes[o + 3] = pl[i].constant;
       }
-      const res = wasmCullChunks(cx, cy, cz, maxViewDist * maxViewDist, _planes);
+      const me = camera.matrixWorld.elements;
+      _cam12.set([me[0], me[1], me[2], me[4], me[5], me[6], -me[8], -me[9], -me[10]]);
+      _cam12[10] = Math.tan((camera.getEffectiveFOV() * Math.PI) / 360);
+      _cam12[9] = _cam12[10] * camera.aspect;
+      _cam12[11] = camera.near;
+      const res = wasmCullChunks(cx, cy, cz, maxViewDist * maxViewDist, _planes, _cam12);
       if (res) {
         const { occluded, visPtr, u8 } = res;
         let visCount = 0;
@@ -576,6 +592,11 @@ export class Assembler {
           if (v && m.userData.owLodDist && m.boundingSphere) {
             const d = _v.copy(camera.position).distanceTo(m.boundingSphere.center) - m.boundingSphere.radius;
             if (d > m.userData.owLodDist) v = false;
+          }
+          const { owNear, owFar } = m.userData;
+          if (v && (owNear || owFar)) {
+            const d = m.userData.owWorldBox.distanceToPoint(camera.position);
+            v = owNear ? d < owNear * this.lodScale : d >= owFar * this.lodScale;
           }
           m.visible = v;
           if (v) visCount++;
@@ -653,7 +674,7 @@ export class Assembler {
           }
         }
       }
-      im.visible = vis > 0;
+      if (vis === 0) im.visible = false;
     }
     if (this._cullIdx >= total) this._cullPending = false;
   }

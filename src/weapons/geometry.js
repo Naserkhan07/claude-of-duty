@@ -72,7 +72,7 @@ export function latheZ(profile, seg = 24, phiStart = 0, phiLength = Math.PI * 2)
   for (let i = 0; i < profile.length; i++) {
     pts.push(new THREE.Vector2(Math.max(1e-5, profile[i][1]), profile[i][0]));
   }
-  const s = Math.max(7, Math.min(12, Math.round(seg * 0.45)));
+  const s = seg > 40 ? 40 : Math.max(7, Math.min(12, Math.round(seg * 0.45)));
   const g = new THREE.LatheGeometry(pts, s, phiStart, phiLength);
   // Lathe spins around +Y; a +90 deg rotation about X maps (r, a) -> (r, 0, a),
   // so the axis becomes +Z and the axial coordinates survive untouched.

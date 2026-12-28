@@ -1,5 +1,6 @@
 import { Engine } from './core/engine.js';
 import { createConfig } from './core/config.js';
+import { settings } from './core/settings.js';
 
 import { RenderSystem } from './render/index.js';
 import { MaterialSystem } from './materials/index.js';
@@ -12,9 +13,12 @@ import { FxSystem } from './fx/index.js';
 import { AiSystem } from './ai/index.js';
 import { UiSystem } from './ui/index.js';
 import { AudioSystem } from './audio/index.js';
+import { AvatarSystem } from './avatar/index.js';
+import { VehicleSystem } from './vehicles/index.js';
 import { GameModeSystem } from './game/modes.js';
 import { NetworkSystem } from './net/client.js';
 
+import { TouchControls } from './ui/touch.js';
 import { installShotApi } from './dev/shots.js';
 import { prewarm } from './core/prewarm.js';
 
@@ -27,8 +31,8 @@ const capture = params.get('capture') === '1';
 const lockstep = capture && params.get('lockstep') === '1';
 
 const config = createConfig({
-  quality: params.get('q') ?? 'medium',
-  map: params.get('map') ?? 'market',
+  quality: params.get('q') ?? settings.quality ?? (TouchControls.wanted() ? 'low' : 'medium'),
+  map: params.get('map') ?? (['br', 'resurgence'].includes(params.get('mode')) ? 'warzone' : 'market'),
   deterministic: capture,
 });
 
@@ -47,6 +51,7 @@ const STAGE_LABELS = {
   ai: 'DEPLOYING SQUADS…',
   ui: 'MOUNTING HUD…',
   audio: 'TUNING AUDIO…',
+  avatar: 'SUITING UP…',
   modes: 'CONFIGURING RULES…',
   net: 'CONNECTING MULTIPLAYER…',
   ready: 'COMPILING SHADERS…',
@@ -78,6 +83,8 @@ engine
   .add(AiSystem)
   .add(UiSystem)
   .add(AudioSystem)
+  .add(AvatarSystem)
+  .add(VehicleSystem)
   .add(GameModeSystem)
   .add(NetworkSystem);
 

@@ -1,4 +1,5 @@
 import { el, setText, setStyle, setClass, clamp01, damp, ease, lerp } from './util.js';
+import { icon } from './icons.js';
 
 /**
  * Health feedback: the screen-space hurt state *and* the vitals widget.
@@ -13,13 +14,8 @@ import { el, setText, setStyle, setClass, clamp01, damp, ease, lerp } from './ut
  * displacement filter (see style.js) so its edge is organic; a clean radial
  * gradient is the single most "WebGL demo" thing a hurt overlay can do.
  *
- * The vitals widget lives in the bottom-LEFT of the safe area — the mirror of
- * the ammo block — because it holds the most important number on the screen and
- * it has to be findable. It was previously a 90px unlabelled 4-segment bar dead
- * centre bottom, half behind the viewmodel sleeve, with a track so faint it
- * vanished over gravel: it read as leftover debug UI. Now: label, numeric
- * readout, a genuinely dark track behind the empty segments, and a visually
- * distinct armour row underneath.
+ * The vitals widget sits bottom centre on its own dark plate: name, armour in
+ * three plates, health, each with its number.
  *
  * @param {HTMLElement} parent      full-screen layer for the hurt overlays
  * @param {HTMLElement} [chrome]    layer for the widget (fades with the HUD)
@@ -35,23 +31,23 @@ export class HealthFx {
 
     // ---- vitals widget ----------------------------------------------------
     this.vitals = el('div', 'ow-vitals', chrome);
-    const head = el('div', 'ow-vt-head', this.vitals);
-    el('div', 'ow-vt-lbl', head, 'Health');
-    this.hpNum = el('div', 'ow-vt-num', head);
-    this.hpVal = el('span', null, this.hpNum, '100');
-    this.hpMax = el('i', null, this.hpNum, '/100');
-    const track = el('div', 'ow-vt-track', this.vitals);
+    this.name = el('div', 'ow-vt-name', this.vitals, '');
+    const row = (cls, svg) => {
+      const r = el('div', `ow-vt-row ${cls}`, this.vitals);
+      r.innerHTML = icon(svg);
+      return r;
+    };
+    const arm = row('arm', 'armor');
+    const segs = el('div', 'ow-vt-segs', arm);
+    this.plates = Array.from({ length: 3 }, () => el('i', null, el('span', null, segs)));
+    this.armVal = el('b', null, arm, '0');
+    const hp = row('hp', 'health');
+    const track = el('div', 'ow-vt-track', hp);
+    this.healFill = el('i', 'heal', track);
     this.hpFill = el('i', null, track);
-    el('u', null, track); // segment dividers, drawn over the fill
-
-    this.armour = el('div', 'ow-armour', this.vitals);
-    el('div', 'ow-vt-lbl', this.armour, 'Armour');
-    const plates = el('div', 'ow-arm-plates', this.armour);
-    this.plates = new Array(3);
-    for (let i = 0; i < 3; i++) {
-      const p = el('div', 'ow-plate', plates);
-      this.plates[i] = el('i', null, p);
-    }
+    this.hpVal = el('b', null, hp, '100');
+    /** Health a medkit in use has given so far, shown in green. */
+    this.healing = 0;
 
     this.hpShown = 1;
     this._lastHp = -1;
@@ -60,7 +56,6 @@ export class HealthFx {
     this.beatPhase = 0;
     this.beatEnergy = 0;
     this.regenT = 1;
-    this.armourShown = 0;
     this._lastBeat = 0;
     this.onBeat = null; // set by index for the audio cue
 
@@ -145,27 +140,16 @@ export class HealthFx {
     if (shownHp !== this._lastHp) {
       this._lastHp = shownHp;
       setText(this.hpVal, shownHp);
-      setText(this.hpMax, '/' + Math.round(maxH));
     }
     setClass(this.vitals, 'low', h <= 0.55 && h > 0.28);
     setClass(this.vitals, 'crit', h <= 0.28);
-    // the numeral pulses on the same heartbeat as the vignette
-    setStyle(this.hpNum, 'transform', `scale(${(1 + this.beatEnergy * 0.05).toFixed(3)})`);
+    setStyle(this.healFill, 'transform', `scaleX(${this.healing > 0 ? clamp01(h + this.healing / maxH).toFixed(3) : 0})`);
 
     // --- armour plates ----------------------------------------------------
-    const maxA = s.maxArmour || 150;
+    const per = (s.maxArmour || 150) / this.plates.length;
     const armour = Math.max(0, s.armour ?? 0);
-    this.armourShown = damp(this.armourShown, armour > 0 ? 1 : 0, 10, dt);
-    setStyle(this.armour, 'opacity', this.armourShown.toFixed(3));
-    setStyle(this.armour, 'display', this.armourShown < 0.01 ? 'none' : '');
-    if (this.armourShown > 0.01) {
-      const per = maxA / 3;
-      for (let i = 0; i < 3; i++) {
-        const f = clamp01((armour - i * per) / per);
-        setStyle(this.plates[i], 'transform', `scaleX(${f.toFixed(3)})`);
-        setStyle(this.plates[i], 'opacity', f > 0.001 ? '1' : '0');
-      }
-    }
+    setText(this.armVal, Math.round(armour));
+    this.plates.forEach((p, i) => setStyle(p, 'transform', `scaleX(${clamp01((armour - i * per) / per).toFixed(3)})`));
   }
 
   dispose() {

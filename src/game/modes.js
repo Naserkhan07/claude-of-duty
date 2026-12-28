@@ -1,158 +1,172 @@
-import * as THREE from 'three';
 import { ProfileStore } from './profile.js';
+import { ArenaMatch, GAME_MODES } from './match.js';
+import { BattleRoyale } from './br.js';
+import { OnlineMatch } from './online.js';
+import { choices, LETHALS, SKILL, TACTICALS } from './loadouts.js';
+import { ATTACH, SLOTS, UNLOCKS } from '../weapons/attachments.js';
 
-export const GAME_MODES = {
-  tdm: { id: 'tdm', name: 'TEAM DEATHMATCH', tag: 'TDM · RESPAWN WAVES', bots: 8 },
-  domination: { id: 'domination', name: 'DOMINATION', tag: 'DOM · CAPTURE A/B/C', bots: 10 },
-  br: { id: 'br', name: 'BATTLE ROYALE', tag: 'BR · SHRINKING ZONE', bots: 12 },
-};
+export { GAME_MODES };
 
 /**
- * Coordinates game modes (`tdm`, `domination`, `br`), live mission progress,
- * world ping shortcuts (`Z`), and team chat toggle (`Enter` / `T`).
+ * Owns the running match. Choosing a mode only queues it: the match is built on
+ * the first live frame afterwards, once the map, navigation and player are ready.
+ * Rules live in match.js (small maps) and br.js (battle royale, resurgence).
  */
 export class GameModeSystem {
   static id = 'modes';
-  static deps = ['world', 'ai', 'player', 'ui', 'weapons'];
+  static deps = ['world', 'ai', 'player', 'ui', 'weapons', 'avatar'];
 
   constructor() {
     this.profile = new ProfileStore();
     this.modeId = 'tdm';
-    this.flags = [];
-    this.brRadius = 62;
-    this.brTimer = 0;
-    this._stormTick = 0;
+    this.match = null;
+    this._pending = false;
     this._unsubs = [];
   }
 
   init(ctx) {
     this.ctx = ctx;
-
-    // Apply saved weapon finish from Inventory immediately at boot
-    const skin = this.profile.data.equippedSkin;
-    if (skin && skin !== 'default') ctx.peek('weapons')?.setSkin?.(skin);
+    ctx.get('weapons').setFinishes((id) => this.profile.finishOf(id));
 
     this._unsubs.push(
       ctx.events.on('damage:dealt', (e) => {
-        if (!e || e.target === 'player' || e.target?.isPlayer) return;
-        if (e.killed) {
-          this.profile.addProgress({
-            kills: 1,
-            headshots: e.headshot ? 1 : 0,
-            xp: e.headshot ? 175 : 125,
-            cp: e.headshot ? 90 : 60,
-          });
-        }
+        if (!e?.killed || e.by || e.friendly || e.target === 'player' || e.target?.isPlayer) return;
+        const gun = typeof e.weapon === 'string' ? null : ctx.get('weapons').activeId;
+        const level = this.profile.kill({ gun, blast: e.weapon === 'FRAG GRENADE', headshot: !!e.headshot, distance: e.target?.position?.distanceTo?.(ctx.get('player').position) ?? 0 });
+        if (level) this._levelUp(gun, level);
+        this._killPerks(ctx);
+      }),
+      ctx.events.on('actor:death', (e) => {
+        if (e?.actor && !this.match?.ended) this.match?.onKill(e.actor, e.actor.killer);
       }),
       ctx.events.on('player:death', () => {
         this.profile.addProgress({ deaths: 1 });
+        if (!this.match?.ended) this.match?.onPlayerDeath(ctx.peek('ai')?.lastAttacker);
       }),
       ctx.events.on('player:respawn', () => {
-        this.profile.addProgress({ actions: 1, xp: 15 });
+        this.profile.addProgress({ xp: 15 });
+        if (this.match && !this.match.zone) this.resupply();
       }),
-      ctx.events.on('world:map', () => {
-        this._setupObjectives();
-      })
+      ctx.events.on('world:map', () => this.setMode(this.modeId))
     );
+    this.setMode(new URLSearchParams(location.search).get('mode') ?? this.modeId);
+  }
 
-    this.setMode(this.modeId);
+  /** The match decides what follows a death, so the redeploy screen stays away. */
+  get ownsDeath() {
+    return !!this.match && (this.match.ended || !!this.match.zone || !!this.match.def.waves);
   }
 
   setMode(id) {
-    const m = GAME_MODES[id] ?? GAME_MODES.tdm;
-    this.modeId = m.id;
+    this.modeId = GAME_MODES[id] ? id : 'tdm';
+    this.match?.dispose();
+    this.match = null;
+    // capture runs stage their own scenes and must stay empty
+    this._pending = !this.ctx.config.deterministic;
     const ui = this.ctx.peek('ui');
-    if (ui?.state) ui.state.mode = m.id.toUpperCase();
-    const ai = this.ctx.peek('ai');
-    ai?.setBotCount?.(m.bots);
-    this._setupObjectives();
+    if (ui?.state) ui.state.mode = GAME_MODES[this.modeId].short;
     this.ctx.events.emit('modes:changed', { id: this.modeId });
   }
 
-  _setupObjectives() {
-    const world = this.ctx.peek('world');
-    const ui = this.ctx.peek('ui');
-    if (!world || !ui) return;
-    const meta = world.mapMeta;
+  _levelUp(gun, level) {
+    const [slot, part] = UNLOCKS[gun][level - 2];
+    const { banner } = this.ctx.get('ui');
+    banner.show(`${this.ctx.get('weapons').states.get(gun).def.label} LEVEL ${level}`, `${SLOTS[slot]}: ${ATTACH[slot][part].name}`.toUpperCase(), 2.2);
+  }
 
-    if (this.modeId === 'domination') {
-      const a = world.levelToWorld(0, 1.4, -18);
-      const b = world.levelToWorld(0, 1.4, 0);
-      const c = world.levelToWorld(0, 1.4, 18);
-      this.flags = [
-        { label: 'A', name: 'ALPHA', position: a, progress: 0, owner: 'neutral' },
-        { label: 'B', name: 'BRAVO', position: b, progress: 0, owner: 'neutral' },
-        { label: 'C', name: 'CHARLIE', position: c, progress: 0, owner: 'neutral' },
-      ];
-      ui.setObjectives(this.flags.map((f) => ({ position: f.position, label: f.label, name: f.name })));
-    } else if (this.modeId === 'br') {
-      this.flags = [];
-      this.brRadius = meta?.id === 'shipment' ? 34 : 52;
-      this.brTimer = 0;
-      const center = world.levelToWorld(0, 1.5, 0);
-      ui.setObjectives([{ position: center, label: 'SAFE', name: 'ZONE' }]);
-    } else {
-      this.flags = [];
-      ui.setObjectives([]);
+  /** Every gun gets the parts this class has for it, wherever it is picked up. */
+  fitGuns() {
+    const w = this.ctx.get('weapons');
+    const { builds } = choices.current;
+    for (const id of w.states.keys()) {
+      const b = { ...builds[id] };
+      for (const slot of Object.keys(b)) if (!this.profile.hasPart(id, slot, b[slot])) delete b[slot];
+      w.fit(id, b);
     }
+  }
+
+  /** Put the chosen class into effect. Its guns only where a match does not hand out its own. */
+  equip(guns = true) {
+    const { ctx } = this;
+    const c = choices.current;
+    const w = ctx.get('weapons');
+    this.perks = new Set(c.perks);
+    this.boosted = false;
+    this.applyPerks();
+    w.lethal = LETHALS[c.lethal] ?? LETHALS.frag;
+    ctx.get('ai').skill = SKILL[choices.skill] ?? SKILL.regular;
+    this.fitGuns();
+    this.tactical = c.tactical;
+    if (guns) {
+      w.setLoadout([c.primary, c.secondary]);
+      w.setWeaponImmediate(c.primary);
+    }
+    this.resupply();
+  }
+
+  /** Make the held perks count. Called again when one is picked up in battle royale. */
+  applyPerks() {
+    const { ctx, perks } = this;
+    const p = ctx.get('player');
+    p.movement.sprintMul = (perks.has('double_time') ? 1.1 : 1) * (this.boosted ? 1.06 : 1);
+    p.blastMul = perks.has('blast_suit') ? 0.5 : 1;
+    ctx.get('ai').playerStealth = perks.has('cold_trail') ? 0.5 : 1;
+    ctx.get('weapons').maxGrenades = (choices.current.lethal === 'charge' ? 1 : 3) + (perks.has('bandolier') ? 2 : 0);
+  }
+
+  /** What every new life starts with. */
+  resupply() {
+    this.tacticals = TACTICALS[this.tactical]?.count ?? 0;
+    this.ctx.get('weapons').refillGrenades();
+    if (this.perks?.has('plated') && !this.ctx.peek('net')?.fighting) this.ctx.get('player').armour = Math.max(50, this.ctx.get('player').armour);
+  }
+
+  _killPerks(ctx) {
+    if (!this.match) return;
+    if (this.perks?.has('quick_fix')) ctx.get('player').heal(35);
+    if (this.perks?.has('scavenger')) {
+      const w = ctx.get('weapons');
+      const s = w.states.get(w.activeId);
+      if (s) s.reserve += s.def.magSize;
+    }
+  }
+
+  _useTactical(ctx) {
+    const p = ctx.get('player');
+    if (!(this.tacticals > 0) || p.dead || this.match?.ended) return;
+    if (this.tactical === 'stim') {
+      if (p.health.value >= 100) return;
+      p.heal(100);
+      ctx.peek('net')?.heal();
+      ctx.peek('ui')?.banner.show('STIM', '', 0.8);
+    } else if (this.tactical === 'plate') {
+      if (ctx.peek('net')?.fighting) return void ctx.peek('ui')?.banner.show('NO PLATES ONLINE', '', 0.8);
+      if (p.armour >= 150) return;
+      p.armour = Math.min(150, p.armour + 50);
+      ctx.peek('ui')?.banner.show('PLATE FITTED', '', 0.8);
+    } else {
+      ctx.get('ai').uavUntil = Math.max(ctx.get('ai').uavUntil ?? 0, ctx.time.elapsed + 8);
+      ctx.peek('ui')?.banner.show('PULSE SENSOR', 'CONTACTS ON YOUR MAP', 1.2);
+    }
+    this.tacticals--;
+    ctx.peek('audio')?.playUi?.('kill', 0.5);
   }
 
   update(dt, ctx) {
     if (ctx.time.scale === 0) return;
-
-    // Quick tactical world ping with KeyZ when live
-    if (ctx.input.enabled && !ctx.input.frozen && ctx.input.pressed('KeyG') === false) {
-      if (ctx.input.pressed('KeyX')) {
-        ctx.peek('net')?.pingAhead?.('TARGET');
-      }
+    if (this._pending && ctx.peek('ai')?.grid) {
+      this._pending = false;
+      const def = GAME_MODES[this.modeId];
+      const net = ctx.peek('net');
+      this.match = net?.room?.mode === def.id ? new OnlineMatch(this, def, net) : def.total ? new BattleRoyale(this, def) : new ArenaMatch(this, def);
     }
-
-    const player = ctx.peek('player');
-    const ui = ctx.peek('ui');
-    if (!player || player.dead) return;
-
-    if (this.modeId === 'domination' && this.flags.length) {
-      const pPos = player.feetPosition;
-      let near = null;
-      for (const f of this.flags) {
-        const d = Math.hypot(pPos.x - f.position.x, pPos.z - f.position.z);
-        if (d < 4.5 && f.owner !== 'us') {
-          near = f;
-          f.progress = Math.min(1, f.progress + dt * 0.45);
-          if (f.progress >= 1) {
-            f.owner = 'us';
-            if (ui?.state) ui.state.scoreUs += 5;
-            ui?.banner?.show?.(`CAPTURED ${f.name}`, '+200 XP · OBJECTIVE SECURED');
-            this.profile.addProgress({ captures: 1, actions: 1, xp: 200, cp: 100 });
-          }
-          break;
-        }
-      }
-      if (near && near.owner !== 'us') {
-        ui?.setPrompt?.({ key: near.label, text: `CAPTURING ${near.name}`, sub: 'HOLD ZONE', progress: near.progress });
-      } else {
-        ui?.clearPrompt?.();
-      }
-    } else if (this.modeId === 'br') {
-      this.brTimer += dt;
-      this.brRadius = Math.max(12, this.brRadius - dt * 0.45);
-      const world = ctx.peek('world');
-      const center = world?.levelToWorld?.(0, 0, 0) ?? new THREE.Vector3();
-      const d = Math.hypot(player.feetPosition.x - center.x, player.feetPosition.z - center.z);
-      if (d > this.brRadius) {
-        this._stormTick += dt;
-        ui?.setPrompt?.({ key: '!', text: 'OUTSIDE SAFE ZONE', sub: `MOVE TO CENTER (${Math.round(this.brRadius)}M)`, progress: 1 });
-        if (this._stormTick >= 0.75) {
-          this._stormTick = 0;
-          player.applyDamage(8, center);
-        }
-      } else {
-        ui?.clearPrompt?.();
-      }
-    }
+    if (ctx.input.enabled && !ctx.input.frozen && ctx.input.pressed('KeyX')) ctx.peek('net')?.pingAhead?.('TARGET');
+    if (ctx.input.enabled && !ctx.input.frozen && ctx.input.pressed('KeyH')) this._useTactical(ctx);
+    this.match?.update(dt);
   }
 
   dispose() {
+    this.match?.dispose();
     for (const u of this._unsubs) u();
     this._unsubs.length = 0;
   }

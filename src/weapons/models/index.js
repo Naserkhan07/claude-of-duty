@@ -7,16 +7,7 @@ import { buildSniper } from './sniper.js';
 import { buildLmg } from './lmg.js';
 import { buildSuppressed } from './suppressed.js';
 
-export const WEAPON_ORDER = [
-  'rifle',
-  'smg',
-  'pistol',
-  'ak',
-  'shotgun',
-  'sniper',
-  'lmg',
-  'suppressed',
-];
+export { WEAPON_ORDER } from './order.js';
 
 export const WEAPON_BUILDERS = {
   rifle: buildRifle,

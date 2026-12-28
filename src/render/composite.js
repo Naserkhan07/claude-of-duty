@@ -26,6 +26,7 @@ uniform vec2 uTexel;
 uniform vec2 uResolution;
 uniform vec4 uLens;      // x chromatic, y vignette, z grainAmount, w time
 uniform vec4 uGrade;     // x bloomStrength, y lutStrength, z sharpen, w lutSize
+uniform vec3 uSun;       // screen position, strength
 uniform vec4 uLook;      // x agx slope, y agx power, z agx sat, w exposureBias
 varying vec2 vUv;
 
@@ -105,6 +106,21 @@ void main() {
   }
 
   hdr *= exposure;
+
+  // --- light shafts: what is bright between here and the sun spills over -----
+  if ( uSun.z > 0.003 ) {
+    vec2 stp = ( uSun.xy - vUv ) / 10.0;
+    float len = length( stp * vec2( uResolution.x / uResolution.y, 1.0 ) ) * 10.0;
+    stp *= min( 1.0, 0.75 / max( len, 0.001 ) );
+    vec2 at = vUv + stp * owHash12( gl_FragCoord.xy + uLens.w * 61.7 );
+    float sum = 0.0, w = 1.0;
+    for ( int i = 0; i < 9; i ++ ) {
+      vec2 e = step( vec2( 0.0 ), at ) * step( at, vec2( 1.0 ) );
+      sum += e.x * e.y * w * smoothstep( 0.7, 2.6, owLum( max( texture2D( tColor, at ).rgb, vec3( 0.0 ) ) ) * exposure );
+      at += stp; w *= 0.9;
+    }
+    hdr += vec3( 1.0, 0.86, 0.66 ) * sum * uSun.z * 0.11 * exp( -len * 1.9 );
+  }
 
   // --- bloom (already exposure-scaled AND thresholded in the prefilter) ----
   // ADDED, not mixed. mix() with an unthresholded pyramid is veiling glare: it
@@ -330,6 +346,7 @@ export function createComposite(lut) {
     uTexel: { value: new THREE.Vector2() },
     uResolution: { value: new THREE.Vector2() },
     uLens: { value: new THREE.Vector4(0.0016, 0.24, 0.010, 0) },
+    uSun: { value: new THREE.Vector3() },
     uGrade: { value: new THREE.Vector4(0.05, 0.85, 0.22, lut.size) },
     // slope / power / saturation of the AgX look, applied to the LOG-NORMALISED
     // value. minEv..maxEv spans 16.5 stops, so power > 1 costs whole stops in

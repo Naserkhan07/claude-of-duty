@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 import { hdrTarget, blit } from './pass.js';
 import { CascadedShadowMaps } from './csm.js';
+import { SunMap } from './sunmap.js';
 import { MaterialPatcher } from './materialpatch.js';
 import { GBuffer } from './prepass.js';
 import { Gtao } from './gtao.js';
@@ -13,10 +14,13 @@ import { DepthOfField } from './dof.js';
 import { Bloom } from './bloom.js';
 import { AutoExposure } from './exposure.js';
 import { createGradeLut } from './lut.js';
+import { Mirror, MIRROR_LAYER } from './mirror.js';
+import { Governor } from './governor.js';
 import { createComposite, createFxaa, createDebug, createViewComposite } from './composite.js';
 import { buildFallbackEnvironment } from './env.js';
 import { RenderProbeScene } from './probe.js';
 
+const _sunAt = new THREE.Vector3();
 const QUALITY_LEVEL = { low: 0, medium: 1, high: 2, ultra: 3 };
 
 /**
@@ -190,7 +194,8 @@ export class RenderSystem {
       mapSize: q.shadowMapSize,
       maxDistance: q.shadowDistance,
     });
-    this.patcher = new MaterialPatcher(this.csm.uniforms, {
+    this.sunMap = new SunMap(renderer);
+    this.patcher = new MaterialPatcher({ ...this.csm.uniforms, ...this.sunMap.uniforms }, {
       cascades: this.csm.cascades,
       quality: this.qLevel,
       shadows: shadowsEnabled,
@@ -210,6 +215,8 @@ export class RenderSystem {
     this.exposure.setLimits(-4.3, 20);
     this.lut = createGradeLut('default');
     this.composite = createComposite(this.lut);
+    this.governor = ctx.config.deterministic || ctx.config.autoScale === false ? null : new Governor();
+    this.mirror = ctx.config.q.mirror ? new Mirror(ctx.config.q.mirror) : null;
     this.viewComposite = createViewComposite();
     this.fxaa = !q.taa && q.fxaa !== false ? createFxaa() : null;
     this._viewSamples = q.viewSamples ?? (this.qLevel >= 2 ? 4 : 0);
@@ -239,7 +246,6 @@ export class RenderSystem {
     this._fillSkySave = new THREE.Vector3();
     this._fillGroundSave = new THREE.Vector3();
     this._ambLevel = 0.6;
-    this._roomsReady = false;
     this._skyExposureBias = 0;
 
     // ---- lighting defaults ------------------------------------------------
@@ -373,6 +379,8 @@ export class RenderSystem {
       // Vignette and grain are applied in DISPLAY space (see composite.js), so
       // these are code-value amplitudes, not linear-light ones.
       vignette: 0.24,
+      // light shafts from the sun, added in the composite
+      shaftGain: 0.3,
       // Closes in while the sights are up: the frame has to tell you your eye is
       // behind a tube, not just that the gun moved.
       adsVignette: 0.34,
@@ -419,13 +427,13 @@ export class RenderSystem {
       // came down by the same amount to pay for it. Measured on the 16:30
       // frame: a shaded facade went from B-R = 0.0002 (4.5% saturation, "dead
       // neutral regardless of surroundings") to a legible cool cast.
-      skyFill: 0.32,
+      skyFill: 0.62,
       // Warm bounce off the street, onto soffits, undersides and low faces.
-      groundFill: 0.013,
+      groundFill: 0.15,
       // ...and the wrap term: the shaded side of the street lit by the sunlit
       // side of it. Both up hard, because this is the "warm kick where a shadow
       // faces a sunlit surface" that was missing entirely.
-      bounceFill: 0.008,
+      bounceFill: 0.13,
       // The PMREM sky cubemap is the single biggest indirect term in the frame
       // (materials ship envMapIntensity 1.6). Scaling its *diffuse* here is the
       // only place the total indirect budget can actually be controlled from.
@@ -434,7 +442,7 @@ export class RenderSystem {
       // Indirect floor inside a coarse interior volume. Skylight does not reach
       // the middle of a closed room; without this the doorway reads as a hole
       // cut in a card because the room is brighter than the street outside it.
-      interiorIndirect: 0.035,
+      interiorIndirect: 0.42,
       // Global trim on room and street practicals (see PRACTICAL_RANGE).
       //
       // Twenty interior bulbs and twenty-two sodium lamps are the ONLY light in
@@ -528,6 +536,12 @@ export class RenderSystem {
   removeLight(light) {
     const i = this.lights.findIndex((l) => l.light === light);
     if (i >= 0) this.lights.splice(i, 1);
+  }
+
+  /** The sky's HDRI, for reflections. `map` is the sky's own uniform, shared. */
+  setSkyTexture(texture, map) {
+    this.patcher.uniforms.owSkyTex.value = texture;
+    this.patcher.uniforms.owSkyMap = map;
   }
 
   /** The PMREM environment currently in use. */
@@ -666,7 +680,7 @@ export class RenderSystem {
       this._camPos.setFromMatrixPosition(ctx.camera.matrixWorld);
       this._cullLights(this._camPos);
       worldSys?.lateUpdate?.(0, ctx);
-      this._updateRooms();
+      this._updateSunMap();
       this._updateBounceFill();
       this._updateViewRig(ctx.viewCamera);
 
@@ -969,6 +983,8 @@ export class RenderSystem {
   // ==========================================================================
 
   resize(w, h, ctx) {
+    this._w = w;
+    this._h = h;
     const maxPr = this.q.maxPixelRatio ?? (this.qLevel >= 2 ? 1.5 : 1.0);
     const pr = Math.min(globalThis.devicePixelRatio || 1, maxPr);
     this.renderer.setPixelRatio(pr);
@@ -976,8 +992,9 @@ export class RenderSystem {
 
     const dw = Math.max(1, Math.floor(w * pr));
     const dh = Math.max(1, Math.floor(h * pr));
-    const rw = Math.max(1, Math.floor(dw * this.q.renderScale));
-    const rh = Math.max(1, Math.floor(dh * this.q.renderScale));
+    const k = this.q.renderScale * (this.governor?.scale ?? 1);
+    const rw = Math.max(1, Math.floor(dw * k));
+    const rh = Math.max(1, Math.floor(dh * k));
 
     this.displaySize.width = dw;
     this.displaySize.height = dh;
@@ -1035,11 +1052,12 @@ export class RenderSystem {
     this.viewComposite.uniforms.uTexel.value.set(1 / rw, 1 / rh);
     this.composite.uniforms.uTexel.value.set(1 / rw, 1 / rh);
     this.composite.uniforms.uResolution.value.set(rw, rh);
+    this.mirror?.resize(rw, rh);
     if (this.fxaa) this.fxaa.uniforms.uTexel.value.set(1 / rw, 1 / rh);
 
     for (const p of this.passes) p.resize?.(rw, rh);
     this.taa?.reset();
-    this.exposure.reset();
+    if (!this._rescale) this.exposure.reset();
   }
 
   // ==========================================================================
@@ -1070,7 +1088,9 @@ export class RenderSystem {
         this._draw[this._nDraw++] = o;
         if (ud.owNoShadow === true) this._noShadow[this._nNoShadow++] = o;
       }
-    } else if (o.isDirectionalLight === true) {
+    } else if (o.isLight === true) {
+      o.layers.enable(MIRROR_LAYER);
+      if (o.isDirectionalLight !== true) return;
       this._dirLights[this._nDirLights++] = o;
     }
   }
@@ -1227,7 +1247,7 @@ export class RenderSystem {
     // into something that reads as skylight.
     {
       const l = 0.2126 * hue.x + 0.7152 * hue.y + 0.0722 * hue.z;
-      const k = 1.18;
+      const k = 0.55; // no cast shadows: the fill has to look like shade, not like blue paint
       hue.set(
         Math.max(0, l + (hue.x - l) * k),
         Math.max(0, l + (hue.y - l) * k),
@@ -1262,67 +1282,13 @@ export class RenderSystem {
     this._skyExposureBias = sky?.exposureBias ?? 0;
   }
 
-  /**
-   * Publish the coarse interior volumes the indirect gate tests against.
-   *
-   * The level is authored on one yaw, so a world position reaches level space
-   * through a 2D rotation — cheap enough to do per fragment. The volumes are
-   * the enterable buildings' own footprints, which the world subsystem already
-   * publishes as `world.buildings[].spec`; we do not need per-room geometry
-   * because the gate keys off *depth inside the footprint*, and a wall's outer
-   * skin is at depth 0 while its inner skin is one thickness in.
-   *
-   * Runs once, when the world first appears, and then never again.
-   */
-  _updateRooms() {
-    if (this._roomsReady) return;
+  /** Note where the roofs are, once per map. */
+  _updateSunMap() {
     const world = this.ctx.peek('world');
-    const list = world?.buildings;
-    if (!list || !world.levelToWorld) return;
-    this._roomsReady = true;
-
-    // Recover the level->world yaw from two transformed level-space points, so
-    // this stays correct if the world subsystem re-authors its transform.
-    const o = world.levelToWorld(0, 0, 0, this._tmpV3);
-    const ox = o.x;
-    const oz = o.z;
-    const ex = world.levelToWorld(1, 0, 0, this._tmpV3b);
-    const c = ex.x - ox;
-    const sn = ex.z - oz;
-    const inv = 1 / Math.max(1e-6, Math.hypot(c, sn));
-    const cs = c * inv;
-    const sni = sn * inv;
-    // world -> level: p' = R^T (p - o)
-    this.patcher.uniforms.owRoomXf.value.set(
-      cs,
-      sni,
-      -(ox * cs + oz * sni),
-      -(-ox * sni + oz * cs)
-    );
-
-    const rooms = this.patcher.rooms;
-    const roomsY = this.patcher.roomsY;
-    let n = 0;
-    for (const b of list) {
-      const sp = b?.spec;
-      if (!sp || sp.enterable !== true) continue;
-      // A collapsed or ruined shell is open to the sky: it must keep its
-      // skylight, or the one room in the level with a hole in its roof is the
-      // one that reads as a cave.
-      if (sp.collapse === true || sp.ruin === true) continue;
-      if (n >= rooms.length) break;
-      rooms[n].set(sp.x, sp.z, sp.w * 0.5, sp.d * 0.5);
-      // From below the ground slab (so the floor plate counts as interior) up to
-      // just under the roof deck — or under a setback, whose terrace is outdoors
-      // and sits inside the footprint.
-      let top = (b.roofY ?? 12) - 0.06;
-      const sb = sp.setback?.from;
-      if (sb !== undefined && b.floorY?.[sb] !== undefined) top = b.floorY[sb] - 0.06;
-      roomsY[n].set(-0.8, top, 0, 0);
-      n++;
-    }
-    this.patcher.uniforms.owIndirect.value.z = n;
-    if (n > 0) console.info(`[render] indirect gate: ${n} interior volumes`);
+    if (!world?.root || !world.bounds) return;
+    if (this._sunMapFor === world.root) return;
+    this._sunMapFor = world.root;
+    this.sunMap.bake(world.root, world.bounds);
   }
 
   _ensureProbe(ctx) {
@@ -1393,6 +1359,7 @@ export class RenderSystem {
     const dt = Math.min(0.1, Math.max(1 / 480, ctx.time.dt || 1 / 60));
     this.frame++;
     renderer.info.reset();
+    this._lobbyStage?.place?.(camera);
 
     if (this._lobbyStage?.active) {
       if (this._lobbyStage.skipEngineRender) return;
@@ -1417,6 +1384,11 @@ export class RenderSystem {
       return;
     }
 
+    if (this.governor && !document.hidden && this.governor.tick(performance.now())) {
+      this._rescale = true;
+      this.resize(this._w, this._h, ctx);
+      this._rescale = false;
+    }
     camera.updateMatrixWorld();
     viewCamera.updateMatrixWorld();
 
@@ -1425,7 +1397,7 @@ export class RenderSystem {
     }
     this._ensureProbe(ctx);
     this._syncSun(camera);
-    this._updateRooms();
+    this._updateSunMap();
     this._updateBounceFill();
     this._updateViewRig(viewCamera);
     this._camPos.setFromMatrixPosition(camera.matrixWorld);
@@ -1522,8 +1494,14 @@ export class RenderSystem {
       feat.z = 1;
     }
 
-    // ---- 8. forward world pass -------------------------------------------
+    // ---- 8. reflections of the world, then the world -----------------------
     this.csm.uniforms.owSunDirView.value.copy(this.sunDirView);
+    if (this.mirror && this.frame > 5) {
+      const f = feat.clone();
+      feat.set(0, 0, 0, 1);
+      this.mirror.render(renderer, scene, camera, ctx.peek('world'));
+      feat.copy(f);
+    }
     renderer.setRenderTarget(this.hdrRt);
     renderer.clear(true, true, false);
     renderer.render(scene, camera);
@@ -1683,6 +1661,11 @@ export class RenderSystem {
     cu.uLens.value.y = s.vignette + (s.adsVignette - s.vignette) * this._adsT;
     cu.uLens.value.w = ctx.time.elapsed;
     cu.uLook.value.w = this.ctx.config.exposure ?? 1;
+    // where the sun stands on screen, for the light shafts
+    _sunAt.copy(this.sunDir).multiplyScalar(100).add(this._camPos).project(camera);
+    const ahead = this.sunDirView.z < 0 && this.sunDir.y > 0.05;
+    const off = Math.max(Math.abs(_sunAt.x), Math.abs(_sunAt.y));
+    cu.uSun.value.set(_sunAt.x * 0.5 + 0.5, _sunAt.y * 0.5 + 0.5, ahead ? s.shaftGain * Math.min(1, Math.max(0, (1.9 - off) / 0.7)) : 0);
 
     if (this.debugView) {
       this._renderDebug(renderer, color);
@@ -1833,6 +1816,7 @@ export class RenderSystem {
     this.viewComposite.dispose();
     this.fxaa?.dispose();
     this.lut.texture.dispose();
+    this.mirror?.dispose();
     this.envEquirect?.dispose();
     this.hdrRt?.dispose();
     this.viewRt?.dispose();

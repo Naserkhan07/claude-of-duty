@@ -24,7 +24,25 @@ const SKIN_MAP = {
   frost: 'arctic_digital',
   regatta: 'emerald_viper',
   void: 'obsidian_chrome',
+  dune: 'sandstorm',
+  violet: 'midnight_violet',
+  ivory: 'ivory',
+  plasma: 'plasma',
 };
+
+/** Lobby selection -> what the game needs to start. Battle royale has its own map. */
+export function deployConfig(s) {
+  const royale = s.mode === 'br' || s.mode === 'resurgence';
+  return {
+    mapId: royale ? 'warzone' : s.map || 'market',
+    modeId: s.mode,
+    weaponId: WEAPON_MAP[s.equip] || 'rifle',
+    skinId: SKIN_MAP[s.skin] || 'default',
+    botCount: s.bots || 9,
+    operator: s.chara,
+    outfit: s.outfit,
+  };
+}
 
 export function mountNeonLobby({ parent, ctx, onDeploy }) {
   const host = document.createElement('div');
@@ -43,15 +61,7 @@ export function mountNeonLobby({ parent, ctx, onDeploy }) {
   }
 
   function triggerDeploy() {
-    const modeId = S.mode === 'ranked' ? 'domination' : S.mode === 'dropzone' ? 'br' : 'tdm';
-    const botCount = S.mode === 'outbreak' ? 14 : (S.bots || 8);
-    onDeploy?.({
-      mapId: S.map || 'market',
-      modeId,
-      weaponId: WEAPON_MAP[S.equip] || 'rifle',
-      skinId: SKIN_MAP[S.skin] || 'default',
-      botCount,
-    });
+    onDeploy?.(deployConfig(S));
   }
 
 
@@ -61,17 +71,24 @@ let swpT = 0, swp = 0; /* weapon-swap animation: hover ARMORY */
 
 /* ---------------- state ---------------- */
 const KEY = 'neonrecon.v1';
-const DEF = {name:'Rook_07', level:42, xp:.62, credits:18450, shards:120, mode:'skirmish', owned:['vx9'], equip:'vx9', tune:{}, scarf:MAG, dyes:[MAG], tier:17, claimed:[], mail:[], squad:[], crew:340, crateAt:0, sound:true, fx:true, parallax:true, chara:'rook', chars:['rook'], outfit:'base', outfits:['base'], skin:'std', skins:['std'], loginDay:3, loginClaimed:false, map:'market', bots:8, chal:{d1:2,d2:11,d3:0,w1:3,w2:0,w3:1}, chalClaimed:[]};
+const DEF = {name:'Rook_07', level:42, xp:.62, credits:18450, shards:120, mode:'br', owned:['vx9'], equip:'vx9', tune:{}, scarf:MAG, dyes:[MAG], tier:17, claimed:[], mail:[], squad:[], crew:340, crateAt:0, sound:true, fx:true, parallax:true, chara:'rook', chars:['rook'], outfit:'base', outfits:['base'], skin:'std', skins:['std'], loginDay:3, loginClaimed:false, map:'market', bots:9, chal:{d1:2,d2:11,d3:0,w1:3,w2:0,w3:1}, chalClaimed:[]};
 let S = JSON.parse(JSON.stringify(DEF));
 try { Object.assign(S, JSON.parse(localStorage.getItem(KEY) || '{}')); } catch (e) {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} };
 
 const MODES = {
-  ranked:{n:'RANKED PLAY', s:'Competitive · 4v4', ic:'trophy', c:AMB},
-  skirmish:{n:'MULTIPLAYER', s:'Quick Match · 5v5', ic:'target', c:TEAL},
-  dropzone:{n:'EXTRACTION', s:'60 operators · 1 extracts', ic:'drop', c:'#8a94a6'},
-  outbreak:{n:'OUTBREAK', s:'Co-op survival', ic:'skull', c:MAG, tag:'LIMITED'}
+  br:{n:'BATTLE ROYALE', s:'40 operators · 1 winner', ic:'drop', c:TEAL},
+  resurgence:{n:'RESURGENCE', s:'24 operators · redeploys on', ic:'drop', c:AMB},
+  tdm:{n:'TEAM DEATHMATCH', s:'Quick match · 5v5', ic:'target', c:TEAL},
+  domination:{n:'DOMINATION', s:'Hold A, B and C', ic:'flag', c:AMB},
+  hardpoint:{n:'HARDPOINT', s:'Fight for the moving hill', ic:'shield', c:AMB},
+  killconfirmed:{n:'KILL CONFIRMED', s:'Collect the tags', ic:'medal', c:TEAL},
+  ffa:{n:'FREE-FOR-ALL', s:'Everyone for themselves', ic:'target', c:MAG},
+  gungame:{n:'GUN GAME', s:'A new weapon every kill', ic:'gun', c:TEAL},
+  outbreak:{n:'OUTBREAK', s:'Survive 10 waves', ic:'skull', c:MAG, tag:'LIMITED'}
 };
+// Saves from before the mode list grew.
+S.mode = { ranked: 'domination', skirmish: 'tdm', dropzone: 'br' }[S.mode] ?? (MODES[S.mode] ? S.mode : 'br');
 const CHAL = [
   {id:'d1', k:'daily', t:'Win 2 Multiplayer matches', g:3, rw:['credits',400]},
   {id:'d2', k:'daily', t:'Get 15 headshots', g:15, rw:['shards',10]},
@@ -110,7 +127,11 @@ const GUNSKINS = [
   {id:'regatta', n:'Blaze Orange', p:2400, cur:'credits', c:TEAL},
   {id:'void', n:'Voidline', p:45, cur:'shards', c:'#9b6bff'},
   {id:'frost', n:'Frostbite', p:3200, cur:'credits', c:'#9fd8ff'},
-  {id:'ace', n:'Gilded Ace', p:80, cur:'shards', c:'#ffd27a'}
+  {id:'ace', n:'Gilded Ace', p:80, cur:'shards', c:'#ffd27a'},
+  {id:'dune', n:'Sandstorm', p:1200, cur:'credits', c:'#c99a5e'},
+  {id:'violet', n:'Midnight Violet', p:2800, cur:'credits', c:'#7a3fe0'},
+  {id:'ivory', n:'Ivory Guard', p:3600, cur:'credits', c:'#efe6cf'},
+  {id:'plasma', n:'Plasma Pulse', p:110, cur:'shards', c:'#2fd0ff'}
 ];
 const DYES = [['Magenta',MAG,0],['Aqua',TEAL,40],['Solar',AMB,40],['Violet','#9b6bff',60]];
 const FR = [{n:'Nyx_Vale',on:1},{n:'Brakk',on:1},{n:'Juno-9',on:1},{n:'Okapi',on:0}];
@@ -452,9 +473,9 @@ ui.innerHTML = `
   <div class="pn mini" data-a="open:theater">${ico('flag', 16)}THEATER MAP</div>
 </div>
 <div id="R" class="fx">
-  ${card('mode:ranked', MODES.ranked.n, MODES.ranked.s, 'trophy', AMB, '', 'm_ranked', '<div class="rb">GOLD II</div>')}
-  ${card('mode:skirmish', MODES.skirmish.n, MODES.skirmish.s, 'target', TEAL, '', 'm_skirmish', '<div class="lvdot"><i class="live"></i>LIVE</div>')}
-  ${card('mode:dropzone', MODES.dropzone.n, MODES.dropzone.s, 'drop', '#8a94a6', '', 'm_dropzone')}
+  ${card('mode:br', MODES.br.n, MODES.br.s, 'drop', TEAL, '', 'm_br', '<div class="lvdot"><i class="live"></i>DUSTHAVEN</div>')}
+  ${card('mode:tdm', MODES.tdm.n, MODES.tdm.s, 'target', AMB, '', 'm_tdm')}
+  ${card('open:theater', 'ALL MODES', Object.keys(MODES).length + ' modes · ' + MAP_ORDER.length + ' maps', 'flag', '#8a94a6', '', 'm_all')}
   ${card('mode:outbreak', MODES.outbreak.n, MODES.outbreak.s, 'skull', MAG, 'LIMITED', 'm_outbreak', '', 'om')}
 </div>
 <div id="shop" class="pn" data-a="open:shop">${ico('cart', 24)}STORE</div>
@@ -481,8 +502,8 @@ function refresh() {
   $('#cr').textContent = fmt(S.credits); $('#sh').textContent = fmt(S.shards);
   $('#ls0').textContent = 'Tier ' + S.tier + ' · ' + Math.round(S.xp * 100) + '% XP'; const bp = $('#bpx'); if (bp) bp.style.width = S.xp * 100 + '%';
   $('#ls1').textContent = 'Day ' + S.loginDay + '/7 login'; $('#ls2').textContent = Date.now() >= S.crateAt ? 'Ready to unlock' : 'Recharging…';
-  for (const k in MODES) $('#m_' + k).classList.toggle('sel', S.mode === k);
-  const mMeta = MAPS[S.map] || MAPS.market;
+  for (const k in MODES) $('#m_' + k)?.classList.toggle('sel', S.mode === k);
+  const mMeta = MAPS[deployConfig(S).mapId] || MAPS.market;
   $('#modeTag').textContent = mMeta.name + ' · ' + MODES[S.mode].n;
   $('#goS').textContent = 'DEPLOY · ' + mMeta.name;
   badge('#bm', MAIL.filter((m, i) => m.r && !S.mail.includes(i)).length); badge('#bf', S.squad.length);
@@ -587,10 +608,11 @@ V.theater = () => {
       const sel = S.map === id;
       return `<div class="cod-card${sel ? ' sel' : ''}" data-a="setmap:${id}" style="cursor:pointer"><div class="pic" style="background:${artFor(idx % 2 ? TEAL : AMB)}"><div style="position:absolute;left:12px;bottom:8px;z-index:2;font-weight:800;letter-spacing:2px;color:#fff">ZONE 0${idx + 1} · ${m.tag}</div></div><div class="bd"><div class="nm">${m.name}</div><div style="font-size:12px;color:#9fb2cc;margin-top:4px">${m.zone}</div><div style="margin-top:10px">${sel ? '<span class="tg">' + ico('check', 13) + ' SELECTED</span>' : '<button data-a="setmap:' + id + '">SELECT MAP</button>'}</div></div></div>`;
     }).join('');
-    const botBtns = [6, 10, 14].map(n => `<span class="cod-tab${S.bots === n ? ' on' : ''}" data-a="setbots:${n}">${n} HOSTILE BOTS</span>`).join('');
+    const botBtns = [6, 9, 12].map(n => `<span class="cod-tab${S.bots === n ? ' on' : ''}" data-a="setbots:${n}">${n} BOTS</span>`).join('');
     const modeBtns = Object.keys(MODES).map(k => `<span class="cod-tab${S.mode === k ? ' on' : ''}" data-a="mode:${k}">${MODES[k].n}</span>`).join('');
+    const royale = deployConfig(S).mapId === 'warzone' && S.map !== 'warzone';
     return heroSec('THEATER // ARENA SELECTION', '', 'SELECT MAP & MODE', 'Choose any full 3D tactical map, game mode and AI squad size, then click PLAY to drop straight in.', `<div class="cod-stat"><small>MAP</small><b style="font-size:14px">${(MAPS[S.map] || MAPS.market).name}</b></div><div class="cod-stat"><small>BOTS</small><b>${S.bots}</b></div>`, artFor(AMB)) +
-    `<div class="cod"><h4>GAME MODE</h4><div class="cod-tabs">${modeBtns}</div><h4>HOSTILE BOT WAVE SIZE</h4><div class="cod-tabs">${botBtns}</div><h4>COMBAT THEATERS</h4><div class="cod-grid4">${mapCards}</div><div style="margin-top:18px"><button class="alt big" data-a="deploy">DEPLOY NOW</button></div></div>`;
+    `<div class="cod"><h4>GAME MODE</h4><div class="cod-tabs">${modeBtns}</div><h4>BOTS ON THE MAP AT ONCE</h4><div class="cod-tabs">${botBtns}</div><h4>COMBAT THEATERS${royale ? ' · THIS MODE ALWAYS PLAYS ON DUSTHAVEN' : ''}</h4><div class="cod-grid4">${mapCards}</div><div style="margin-top:18px"><button class="alt big" data-a="deploy">DEPLOY NOW</button></div></div>`;
   };
   V.servers = () => {
     const net = ctx?.peek?.('net');
@@ -752,7 +774,7 @@ function deploy() {
   const mm = $('#mm'), go = $('#goT');
   if (mmT) { clearTimeout(mmT); mmT = 0; mm.style.display = 'none'; go.textContent = 'PLAY'; return toast('Deploy cancelled'); }
   thud(); mmLock = true; go.textContent = 'DEPLOYING'; mm.style.display = 'flex';
-  mm.innerHTML = `<span class="spin"></span>DEPLOYING · ${(MAPS[S.map] || MAPS.market).name} · ${MODES[S.mode].n}<div class="ld"><i></i></div>`;
+  mm.innerHTML = `<span class="spin"></span>DEPLOYING · ${(MAPS[deployConfig(S).mapId] || MAPS.market).name} · ${MODES[S.mode].n}<div class="ld"><i></i></div>`;
   mmT = setTimeout(() => {
     mmT = 0; mmLock = false; mm.style.display = 'none'; go.textContent = 'PLAY';
     close();
@@ -796,7 +818,7 @@ function act(s) {
     case 'mkroom': {
       const rn = $('#nrRoomName')?.value?.trim() || (S.name + ' LOBBY');
       const rm = $('#nrRoomMap')?.value || S.map;
-      ctx?.peek?.('net')?.createRoom?.({ name: rn, region: 'NA-EAST', map: rm, mode: S.mode === 'ranked' ? 'domination' : S.mode === 'dropzone' ? 'br' : 'tdm', maxPlayers: 12 });
+      ctx?.peek?.('net')?.createRoom?.({ name: rn, region: 'NA-EAST', map: rm, mode: S.mode, maxPlayers: 12 });
       break;
     }
     case 'mutepeer': ctx?.peek?.('modes')?.profile?.toggleMute?.(v); break;

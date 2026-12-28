@@ -27,7 +27,7 @@ export class PauseMenu {
 
     const h = el('h1', null, inner, 'Paused');
     h.textContent = 'PAUSED';
-    el('div', 'sub', inner, 'OVERWATCH — TACTICAL OPERATIONS');
+    el('div', 'sub', inner, 'The match waits while this is open');
     el('div', 'rule', inner);
 
     this.rows = el('div', null, inner);
@@ -108,7 +108,6 @@ export class PauseMenu {
       this.sens.set(1);
       this.fov.set(80);
       this.ctx.config.invertY = false;
-      this.setQuality('ultra');
     });
     el('div', 'hint', inner, 'M MAPS · ESC RESUME · WASD MOVE · SHIFT SPRINT · 1-8 WEAPONS · R RELOAD');
 

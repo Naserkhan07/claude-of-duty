@@ -1,10 +1,11 @@
 import * as THREE from 'three';
-import { BOX, BOX_THIN, IDENT, LL } from './kit.js';
-import { fbm3, paintMasks } from './util.js';
-import { sandbagWall } from './dressing.js';
-import { buildBuilding } from './buildings.js';
+import { fbm3 } from './util.js';
+import { sheet } from './terrain.js';
+import { groundMaterial, paintWeights } from '../materials/world.js';
+import { buildWarzoneMap } from './warzone.js';
+import { buildMarketMap } from './market.js';
 
-export const MAP_ORDER = ['market', 'shipment', 'rust', 'shoothouse'];
+export const MAP_ORDER = ['market', 'shipment', 'rust', 'shoothouse', 'warzone'];
 
 export const MAPS = {
   market: {
@@ -13,9 +14,12 @@ export const MAPS = {
     tag: 'CRASH / BACKLOT',
     zone: 'ZONE 01 · MARKET',
     fogColor: 0xd4c3ac,
-    fogNear: 46,
-    fogFar: 108,
-    maxViewDist: 112,
+    fogNear: 60,
+    fogFar: 420,
+    maxViewDist: 170,
+    far: 620,
+    skyFill: 1.7,
+    near: 34,
     yaw: 0.5877,
     tx: 0.9,
     tz: 1.34,
@@ -26,9 +30,12 @@ export const MAPS = {
     tag: 'SHIPMENT CQC',
     zone: 'ZONE 02 · SHIPMENT',
     fogColor: 0xc2ccd4,
-    fogNear: 36,
-    fogFar: 82,
-    maxViewDist: 86,
+    fogNear: 60,
+    fogFar: 420,
+    maxViewDist: 170,
+    far: 620,
+    skyFill: 1.7,
+    near: 34,
     yaw: 0,
     tx: 0,
     tz: 0,
@@ -39,9 +46,12 @@ export const MAPS = {
     tag: 'RUST TOWER',
     fogColor: 0xd8c19e,
     zone: 'ZONE 03 · RUST',
-    fogNear: 42,
-    fogFar: 94,
-    maxViewDist: 98,
+    fogNear: 60,
+    fogFar: 420,
+    maxViewDist: 170,
+    far: 620,
+    skyFill: 1.7,
+    near: 34,
     yaw: 0,
     tx: 0,
     tz: 0,
@@ -52,12 +62,38 @@ export const MAPS = {
     tag: 'SHOOT HOUSE 3-LANE',
     zone: 'ZONE 04 · KILLHOUSE',
     fogColor: 0xd2c4ae,
-    fogNear: 40,
-    fogFar: 90,
-    maxViewDist: 94,
+    fogNear: 60,
+    fogFar: 420,
+    maxViewDist: 170,
+    far: 620,
+    skyFill: 1.7,
+    near: 34,
     yaw: 0,
     tx: 0,
     tz: 0,
+  },
+  warzone: {
+    id: 'warzone',
+    name: 'DUSTHAVEN',
+    tag: 'BATTLE ROYALE',
+    zone: 'DUSTHAVEN · 400M',
+    fogColor: 0xbccbd8,
+    fogNear: 70,
+    fogFar: 640,
+    near: 34,
+    maxViewDist: 270,
+    far: 760,
+    yaw: 0,
+    tx: 0,
+    tz: 0,
+    // Bigger cells and fewer split batches: five times the area has to fit the
+    // same draw-call budget.
+    cell: 50,
+    splitTris: 9000,
+    skyFill: 1.7,
+    minimapSpan: 430,
+    minimapView: 120,
+    navCell: 1.0,
   },
 };
 
@@ -65,518 +101,231 @@ export function getMapMeta(id) {
   return MAPS[id] ?? MAPS.market;
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Shared modular CoD map construction helpers                               */
-/* -------------------------------------------------------------------------- */
+const PI = Math.PI;
+const smooth = (a, b, v) => { const t = Math.max(0, Math.min(1, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
 
-function buildFlatGround(A, halfSpan, baseKey = 'dirt', roadCross = true) {
-  const S = halfSpan * 2 + 40;
-  const N = 16;
-  const terrain = new THREE.PlaneGeometry(S, S, N, N);
-  terrain.rotateX(-Math.PI / 2);
-  const pa = terrain.getAttribute('position');
-  for (let i = 0; i < pa.count; i++) {
-    const x = pa.getX(i);
-    const z = pa.getZ(i);
-    const outside = Math.abs(x) > halfSpan || Math.abs(z) > halfSpan;
-    const h = outside ? (fbm3(x * 0.05, 3.1, z * 0.05, 2) - 0.5) * 1.6 : 0;
-    pa.setY(i, h - 0.01);
-  }
-  terrain.computeVertexNormals();
-  paintMasks(terrain, (x, y, z, nx, ny, nz, out) => {
-    out[0] = 0.25;
-    out[1] = 0.35;
-  });
-  A.add('sand', terrain, null);
-  A.collideGeo('sand', terrain);
-  terrain.dispose();
+/* --------------------------------------------------------------- setting -- */
 
-  // Playable flat arena apron (concrete or dirt)
-  const pad = new THREE.PlaneGeometry(halfSpan * 2, halfSpan * 2, 10, 10);
-  pad.rotateX(-Math.PI / 2);
-  paintMasks(pad, (x, y, z, nx, ny, nz, out) => {
-    const n = fbm3(x * 0.25, 1.4, z * 0.25, 2);
-    out[0] = 0.22 + n * 0.25;
-    out[1] = 0.2 + n * 0.3;
-  });
-  A.addOnce(baseKey, pad, LL(IDENT, 0, 0.015, 0));
-  A.box(baseKey === 'concrete' ? 'concrete' : 'dirt', 0, -0.2, 0, halfSpan * 2, 0.42, halfSpan * 2);
-
-  if (roadCross) {
-    for (const [sx, sz] of [[halfSpan * 1.9, 6.2], [6.2, halfSpan * 1.9]]) {
-      A.add('asphalt', BOX_THIN(A), LL(IDENT, 0, 0.02, 0, 0, sx, 0.025, sz), {
-        masks: [0.35, 0.4, 0.15],
-      });
-    }
-  }
+/**
+ * Level ground for a small map, with hills standing round it.
+ * @param {{half:number, layers:string[], tints?:number[][], paint:(x,z,out)=>void, wet?:number, green?:number, snow?:number}} o
+ *        layers: [base, a, b, c, d]; paint() weighs a..d
+ */
+export function setting(A, C, { half, layers, tints, paint, wet = 0.7, green = 0.5, snow = 0.3, surface = 'dirt' }) {
+  const R = half + 36;
+  const own = (geo, mat, name) => {
+    const m = new THREE.Mesh(geo, mat);
+    m.name = name;
+    m.matrixAutoUpdate = false;
+    Object.assign(m.userData, { surface, collision: false, owNoShadow: true });
+    if (!A._identity) { geo.applyMatrix4(A.xform); geo.computeBoundingBox(); }
+    A.own(m);
+    return m;
+  };
+  const inv = A.xform.clone().invert();
+  const weights = paintWeights(512, -R, -R, R * 2, paint, A.mapId);
+  own(sheet(-R, -R, R, R, R / 6, () => 0), groundMaterial({ weights, x0: -R, z0: -R, size: R * 2, layers, tints, wet, inv }), 'terrain_floor');
+  A.box(surface, 0, -0.5, 0, R * 2, 1, R * 2);
+  // hills behind the last houses: never reached, so coarse
+  const crest = (k, y, x, z) => 1 - Math.abs(fbm3(x * k, y, z * k, 3) * 2 - 1);
+  const hill = (x, z) => {
+    const d = Math.max(Math.abs(x), Math.abs(z)) - R;
+    return -0.05 + smooth(0, 190, d) * (6 + crest(0.009, half, x, z) ** 2 * 62 + crest(0.028, 5, x, z) ** 2 * 16);
+  };
+  const X = 460;
+  const g = sheet(-X, -X, X, X, 11.5, hill);
+  const p = g.attributes.position, ix = g.index.array, keep = [];
+  for (let i = 0; i < ix.length; i += 3) if (![0, 1, 2].every((k) => Math.max(Math.abs(p.getX(ix[i + k])), Math.abs(p.getZ(ix[i + k]))) < R - 1)) keep.push(ix[i], ix[i + 1], ix[i + 2]);
+  g.setIndex(keep);
+  const far = paintWeights(256, -X, -X, X * 2, (x, z, out) => {
+    const s = Math.hypot(hill(x + 5, z) - hill(x - 5, z), hill(x, z + 5) - hill(x, z - 5)) / 10;
+    const n = fbm3(x * 0.03, 8.1, z * 0.03, 3);
+    out[0] = 1 - smooth(0.35, 0.65, n + green - 0.5);
+    out[2] = snow > 0 ? smooth(34, 52, hill(x, z) + n * 16) * snow : 0;
+    out[3] = smooth(0.4, 0.8, s + (n - 0.5) * 0.6);
+  }, `${A.mapId}_far`);
+  own(g, groundMaterial({ weights: far, x0: -X, z0: -X, size: X * 2, layers: ['grass', 'dirt', 'asphalt', 'snow', 'rock'], tints: [[1.12, 1, 0.72], [1, 0.96, 0.9], [1, 1, 1], [0.8, 0.86, 0.96], [0.95, 0.9, 0.84]], wet: 0, inv }), 'terrain_far').userData.owAlways = true;
+  C.hill = hill;
+  return weights;
 }
 
-function addPerimeterWall(A, halfSpan, h = 4.2, wallKey = 'concrete') {
-  const t = 0.9;
-  const span = halfSpan * 2 + t * 2;
-  const sides = [
-    [0, -halfSpan - t * 0.5, span, t],
-    [0, halfSpan + t * 0.5, span, t],
-    [-halfSpan - t * 0.5, 0, t, span],
-    [halfSpan + t * 0.5, 0, t, span],
-  ];
-  for (const [x, z, sx, sz] of sides) {
-    A.add(wallKey, BOX(A), LL(IDENT, x, h * 0.5, z, 0, sx, h, sz), { masks: [0.45, 0.65, 0.35] });
-    A.add('concrete', BOX_THIN(A), LL(IDENT, x, h + 0.08, z, 0, sx + 0.14, 0.16, sz + 0.14), { detail: true });
-    A.box('concrete', x, h * 0.5, z, sx, h, sz);
+/** Woods and rooftops beyond the walls. */
+export function skyline(C, rng, half, { trees = 90, kinds = ['oak', 'birch', 'pine'], houses = [] } = {}) {
+  for (const [x, z, w, d, floors, wallKey, roof] of houses) C.building(rng, C.infos, C.occ, { id: 'BG', x, z, w, d, floors, wallKey, enterable: false, roof, damage: 0.05, streetSide: Math.abs(x) > Math.abs(z) ? (x > 0 ? 3 : 1) : z > 0 ? 0 : 2 }), C.infos.pop();
+  for (let i = 0, n = 0; i < trees * 6 && n < trees; i++) {
+    const a = rng.range(0, PI * 2), r = half * rng.range(1.12, 1.9) + rng.range(0, 60);
+    const x = Math.cos(a) * r * 1.15, z = Math.sin(a) * r * 1.15;
+    if (Math.max(Math.abs(x), Math.abs(z)) < half + 4 || houses.some(([hx, hz, w, d]) => Math.abs(x - hx) < w / 2 + 3 && Math.abs(z - hz) < d / 2 + 3)) continue;
+    C.tree(rng, rng.pick(kinds), x, Math.max(0, C.hill(x, z)) - 0.2, z, { solid: false });
+    n++;
   }
 }
 
-function shippingContainer(A, infos, occSpecs, { x, y = 0, z, ry = 0, key = 'metal_blue', open = false }) {
-  const W = 2.45;
-  const H = 2.65;
-  const L = 6.1;
-  const T = 0.14;
-  const cy = y + H * 0.5;
-
-  if (!open) {
-    // Solid enclosed shipping container + corrugated side ribs
-    A.add(key, BOX(A), LL(IDENT, x, cy, z, ry, W, H, L), { masks: [0.55, 0.5, 0.4] });
-    A.box('metal', x, cy, z, W, H, L, ry);
-    occSpecs.push({ x, y, z, w: W, d: L, h: H, ry });
-  } else {
-    // Walk-through open container: left/right walls + roof + floor plate
-    const sin = Math.sin(ry), cos = Math.cos(ry);
-    const wx = (lx) => x + cos * lx;
-    const wz = (lx) => z - sin * lx;
-    for (const s of [-1, 1]) {
-      const ox = (W * 0.5 - T * 0.5) * s;
-      A.add(key, BOX(A), LL(IDENT, wx(ox), cy, wz(ox), ry, T, H, L), { masks: [0.55, 0.5, 0.4] });
-      A.box('metal', wx(ox), cy, wz(ox), T, H, L, ry);
-    }
-    A.add(key, BOX_THIN(A), LL(IDENT, x, y + H - T * 0.5, z, ry, W, T, L), { masks: [0.5, 0.45, 0.35] });
-    A.box('metal', x, y + H - T * 0.5, z, W, T, L, ry);
-    A.add('wood_dark', BOX_THIN(A), LL(IDENT, x, y + 0.04, z, ry, W - T * 2, 0.08, L));
-    A.box('wood', x, y + 0.04, z, W - T * 2, 0.08, L, ry);
+const perimeter = (C, rng, H, decal) => {
+  for (const [a, b, c, d] of [[-H, -H, H, -H], [H, H, -H, H], [-H, H, -H, -H], [H, -H, H, H]]) C.run('perimwall', a, b, c, d, { occ: true, rng, decal });
+  for (const s of [-1, 1]) { C.A.box('concrete', s * (H + 0.4), 5, 0, 0.6, 10, H * 2 + 2); C.A.box('concrete', 0, 5, s * (H + 0.4), H * 2 + 2, 10, 0.6); }
+};
+const finishMap = (C, H, weights, spawns, extra = {}) => ({
+  infos: C.infos,
+  occSpecs: C.occ,
+  loot: C.loot,
+  weights,
+  spawns: spawns.map(([x, z, tag]) => [x, z, Math.atan2(x, z), tag]),
+  bounds: new THREE.Box3(new THREE.Vector3(-H - 2, -2, -H - 2), new THREE.Vector3(H + 2, 22, H + 2)),
+  groundHeight: () => 0,
+  isOpen: (x, z, m = 0.4) => Math.abs(x) < H - m && Math.abs(z) < H - m && C.infos.every(({ spec: b }) => b.enterable || Math.abs(x - b.x) > b.w / 2 + m || Math.abs(z - b.z) > b.d / 2 + m),
+  ...extra,
+});
+/** Loose cover and dirt in whatever space is left. */
+const fill = (C, rng, H, { n = 14, kinds, stains = 60, r = 2.6 }) => {
+  for (let i = 0, k = 0; i < 400 && k < n; i++) {
+    const x = rng.range(-H + 3, H - 3), z = rng.range(-H + 3, H - 3);
+    if (!C.free(x, z, r)) continue;
+    C.scene(rng, kinds[k % kinds.length], x, z).reserve(x, z, 4.4);
+    k++;
   }
+  for (let i = 0; i < stains; i++) C.decal(rng.pick(['oil', 'stain', 'crack', 'crack2', 'litter', 'leaves', 'drift', 'glass', 'skid', 'tracks']), rng.range(-H, H), 0, rng.range(-H, H), rng.range(0, 6), rng.range(1.4, 3.8));
+};
+const stacks = (C, rng, list, tints) => {
+  for (const [x, z, ry, t, o = 0, y = 0] of list) C.container(x, z, { ry, y: y * 2.66, tint: tints[t], open: !!o, code: rng.pick(['a1', 'b2', 'c7', 'n04', 'n17', null]) });
+};
 
-  // Corrugated steel vertical rib accents along flanks (cullable detail)
-  const sin = Math.sin(ry), cos = Math.cos(ry);
-  for (let i = -2; i <= 2; i++) {
-    const lz = i * 1.15;
-    const rx = x + sin * lz;
-    const rz = z + cos * lz;
-    A.add(key, BOX_THIN(A), LL(IDENT, rx, cy, rz, ry, W + 0.08, H - 0.24, 0.14), {
-      masks: [0.65, 0.3, 0.55],
-      detail: true,
-    });
-  }
+/* -------------------------------------------------------- CARGO DOCK -- */
 
-  // Minimap spec
-  const swap = Math.abs(Math.sin(ry)) > 0.7;
-  infos.push({
-    spec: {
-      id: `C_${infos.length}`,
-      x,
-      z,
-      w: swap ? L : W,
-      d: swap ? W : L,
-      h: y + H,
-      enterable: open,
-    },
-    h: y + H,
-  });
-}
-
-function blastWall(A, infos, occSpecs, x, z, ry, w, h, d, key = 'concrete') {
-  A.add(key, BOX(A), LL(IDENT, x, h * 0.5, z, ry, w, h, d), { masks: [0.5, 0.55, 0.35] });
-  A.add('concrete_dark', BOX_THIN(A), LL(IDENT, x, 0.12, z, ry, w + 0.1, 0.24, d + 0.1), {
-    masks: [0.25, 0.85, 0.5],
-    detail: true,
-  });
-  A.box(key === 'wood_dark' ? 'wood' : 'concrete', x, h * 0.5, z, w, h, d, ry);
-  if (h >= 2.3) occSpecs.push({ x, y: 0, z, w, d, h, ry });
-  const swap = Math.abs(Math.sin(ry)) > 0.7;
-  infos.push({ spec: { id: `W_${infos.length}`, x, z, w: swap ? d : w, d: swap ? w : d, h }, h });
-}
-
-function addRamp(A, x, z, ry, width, rise, run, key = 'metal_dark') {
-  const len = Math.hypot(rise, run);
-  const pitch = Math.atan2(rise, run);
-  const cy = rise * 0.5;
-  const geom = new THREE.BoxGeometry(width, 0.16, len);
-  const m = LL(IDENT, x, cy, z, ry, 1, 1, 1);
-  const rxMat = new THREE.Matrix4().makeRotationX(-pitch);
-  m.multiply(rxMat);
-  A.add(key, geom, m, { masks: [0.6, 0.45, 0.3] });
-  A.collideGeo(key === 'wood_dark' ? 'wood' : 'metal', geom, m);
-  geom.dispose();
-}
-
-function addAreaLights(A, pts) {
-  for (const [x, y, z, color, intensity, range] of pts) {
-    const l = new THREE.PointLight(color, intensity, range, 2);
-    l.position.set(x, y, z);
-    l.castShadow = false;
-    A.light(l, { range, priority: 2 });
-  }
-}
-
-function addGantryCrane(A, x, z, span = 34, h = 13.5, ry = 0, key = 'metal_blue') {
-  const sin = Math.sin(ry), cos = Math.cos(ry);
-  const wx = (lx, lz) => x + cos * lx + sin * lz;
-  const wz = (lx, lz) => z - sin * lx + cos * lz;
-  // Twin A-frame legs on each side of the span
-  for (const sx of [-span * 0.5, span * 0.5]) {
-    for (const sz of [-2.4, 2.4]) {
-      const px = wx(sx, sz), pz = wz(sx, sz);
-      A.add(key, BOX(A), LL(IDENT, px, h * 0.5, pz, ry, 0.72, h, 0.72), { masks: [0.55, 0.45, 0.4] });
-      A.box('metal', px, h * 0.5, pz, 0.72, h, 0.72, ry);
-    }
-    A.add('metal_rust', BOX(A), LL(IDENT, wx(sx, 0), h * 0.48, wz(sx, 0), ry, 0.45, 0.45, 5.2));
-  }
-  // Dual overhead bridge beams + trolley cabin
-  for (const bz of [-1.4, 1.4]) {
-    A.add(key, BOX(A), LL(IDENT, wx(0, bz), h + 0.5, wz(0, bz), ry, span + 6, 1.1, 0.65));
-  }
-  A.add('metal_rust', BOX(A), LL(IDENT, wx(4, 0), h - 0.5, wz(4, 0), ry, 3.2, 1.4, 3.2));
-}
-
-function addIndustrialSilo(A, infos, occSpecs, tx, tz, r = 3.2, h = 5.8, key = 'metal_rust') {
-  const tank = new THREE.CylinderGeometry(r, r, h, 14);
-  A.addOnce(key, tank, LL(IDENT, tx, h * 0.5, tz), { masks: [0.6, 0.5, 0.45] });
-  const dome = new THREE.SphereGeometry(r * 0.96, 12, 6, 0, Math.PI * 2, 0, Math.PI * 0.5);
-  A.addOnce('metal_dark', dome, LL(IDENT, tx, h - 0.05, tz), { masks: [0.5, 0.4, 0.3] });
-  // Concrete plinth ring under tank
-  const base = new THREE.CylinderGeometry(r + 0.35, r + 0.4, 0.4, 12);
-  A.addOnce('concrete_dark', base, LL(IDENT, tx, 0.2, tz));
-  A.box('metal', tx, h * 0.5, tz, r * 1.8, h, r * 1.8);
-  occSpecs.push({ x: tx, y: 0, z: tz, w: r * 1.7, d: r * 1.7, h: h - 0.3, ry: 0 });
-  infos.push({ spec: { id: `T_${infos.length}`, x: tx, z: tz, w: r * 2, d: r * 2, h }, h });
-}
-
-function addStructBuilding(A, rng, infos, occSpecs, spec) {
-  const info = buildBuilding(A, rng, spec);
-  infos.push(info);
-  if (!spec.enterable && !spec.ruin) {
-    occSpecs.push({ x: spec.x, y: 0, z: spec.z, w: spec.w, d: spec.d, h: info.h });
-  }
-  return info;
-}
-
-/* -------------------------------------------------------------------------- */
-/*  Map 2: CARGO DOCK (Shipment-style CQC + Harbor Buildings & Cranes)        */
-/* -------------------------------------------------------------------------- */
-
-function buildShipmentMap(A, rng) {
-  const infos = [];
-  const occSpecs = [];
+function buildShipmentMap(A, rng, C) {
   const H = 26;
-  buildFlatGround(A, H + 12, 'concrete', true);
-  addPerimeterWall(A, H, 3.8, 'concrete');
-
-  // Dockyard Harbor Buildings ringing the port yard (real multi-story facades, windows, roofs & balconies)
-  const dockBuildings = [
-    { id: 'SHP_N', x: 0, z: -33.5, w: 30, d: 10, floors: 2, wallKey: 'concrete', streetSide: 2, balconies: 0.45, damage: 0.2, doorBays: { 2: 2 } },
-    { id: 'SHP_S', x: 0, z: 33.5, w: 32, d: 10, floors: 2, wallKey: 'plaster_blue', streetSide: 0, balconies: 0.3, damage: 0.15, doorBays: { 0: 3 } },
-    { id: 'SHP_W', x: -33.5, z: 0, w: 10, d: 28, floors: 2, wallKey: 'brick', streetSide: 1, damage: 0.2, arches: false, doorBays: { 1: 2 } },
-    { id: 'SHP_E', x: 33.5, z: 0, w: 10, d: 28, floors: 2, wallKey: 'plaster_cream', streetSide: 3, balconies: 0.5, damage: 0.25, doorBays: { 3: 1 } },
-  ];
-  for (const spec of dockBuildings) addStructBuilding(A, rng, infos, occSpecs, spec);
-
-  // Towering Harbor Gantry Cranes spanning overhead
-  addGantryCrane(A, 0, -10, 38, 13.5, 0, 'metal_blue');
-  addGantryCrane(A, 0, 11, 38, 13.5, 0, 'metal_rust');
-
-  // Container layout: classic 4-quadrant lanes + diagonal flankers + center crossroad
-  const containers = [
-    // North-west quadrant
-    { x: -13.5, z: -13.5, ry: 0, key: 'metal_blue' },
-    { x: -9.5, z: -13.5, ry: 0, key: 'metal_rust', open: true },
-    { x: -13.5, y: 2.65, z: -13.5, ry: 0, key: 'metal_green' },
-    // North-east quadrant
-    { x: 12.5, z: -13.0, ry: Math.PI * 0.5, key: 'metal_green' },
-    { x: 12.5, z: -9.0, ry: Math.PI * 0.5, key: 'metal_dark', open: true },
-    { x: 12.5, y: 2.65, z: -13.0, ry: Math.PI * 0.5, key: 'metal_blue' },
-    // South-west quadrant
-    { x: -12.5, z: 12.5, ry: Math.PI * 0.5, key: 'metal_rust' },
-    { x: -12.5, z: 8.6, ry: Math.PI * 0.5, key: 'metal_blue', open: true },
-    { x: -12.5, y: 2.65, z: 12.5, ry: Math.PI * 0.5, key: 'metal_dark' },
-    // South-east quadrant
-    { x: 13.5, z: 13.5, ry: 0, key: 'metal_dark' },
-    { x: 9.5, z: 13.5, ry: 0, key: 'metal_green', open: true },
-    { x: 13.5, y: 2.65, z: 13.5, ry: 0, key: 'metal_rust' },
-    // Center cross lanes (walk-through + flanking)
-    { x: 0, z: -6.2, ry: Math.PI * 0.5, key: 'metal_blue', open: true },
-    { x: 0, z: 6.2, ry: Math.PI * 0.5, key: 'metal_green', open: true },
-    { x: -6.4, z: 0, ry: 0, key: 'metal_rust', open: true },
-    { x: 6.4, z: 0, ry: 0, key: 'metal_dark', open: true },
-    // Angled corner flank containers
-    { x: -20.5, z: 0, ry: 0.32, key: 'metal_green' },
-    { x: 20.5, z: 0, ry: -0.32, key: 'metal_blue' },
-  ];
-  for (const c of containers) shippingContainer(A, infos, occSpecs, c);
-
-  // Harbor corner loading shelters & climbable container ramps for verticality
-  addStructBuilding(A, rng, infos, occSpecs, {
-    id: 'SHP_GATE_N', x: -19.5, z: -22.5, w: 6.5, d: 5.5, floors: 1, wallKey: 'concrete', streetSide: 2, damage: 0.1,
-    enterable: true, doorBays: { 2: 0 }, bayKinds: { 2: { 0: { 0: { kind: 'shop', drop: 0 } } } },
-    rooms: [{ walls: [], furnish: [{ kind: 'storage', x0: 0, z0: 0, x1: 1, z1: 1 }] }],
+  const weights = setting(A, C, {
+    half: H, layers: ['concrete', 'dirt', 'asphalt', 'gravel', 'pavers'], tints: [[0.82, 0.82, 0.8], [1, 0.97, 0.9], [1, 1, 1], [1, 1, 1], [1, 1, 1]], wet: 1, surface: 'concrete',
+    paint(x, z, out) {
+      const n = fbm3(x * 0.09, 2, z * 0.09, 3);
+      out[0] = smooth(0.52, 0.66, n) * 0.8 + smooth(H - 1, H + 6, Math.max(Math.abs(x), Math.abs(z)));
+      out[1] = Math.max(smooth(3.6, 2.6, Math.abs(x)), smooth(3.6, 2.6, Math.abs(z))) * 0.95;
+    },
   });
-  addStructBuilding(A, rng, infos, occSpecs, {
-    id: 'SHP_GATE_S', x: 19.5, z: 22.5, w: 6.5, d: 5.5, floors: 1, wallKey: 'brick', streetSide: 0, damage: 0.1,
-    enterable: true, doorBays: { 0: 0 }, bayKinds: { 0: { 0: { 0: { kind: 'shop', drop: 0 } } } },
-    rooms: [{ walls: [], furnish: [{ kind: 'storage', x0: 0, z0: 0, x1: 1, z1: 1 }] }],
-  });
-  addRamp(A, -13.5, -18.5, 0, 2.1, 2.65, 5.2, 'metal_dark');
-  addRamp(A, 13.5, 18.5, Math.PI, 2.1, 2.65, 5.2, 'metal_rust');
-
-  // Center crate stack + corner Jersey, sandbags, tyres & barrel cover
-  for (const [cx, cz] of [[0, 0], [-19.5, -19.5], [19.5, 19.5], [-19.5, 19.5], [19.5, -19.5]]) {
-    A.add('wood_dark', BOX(A), LL(IDENT, cx, 0.72, cz, 0.25, 1.45, 1.45, 1.45), { masks: [0.5, 0.4, 0.3] });
-    A.box('wood', cx, 0.72, cz, 1.45, 1.45, 1.45, 0.25);
-    A.put('barrel_rust', cx + 1.15, 0, cz - 0.6, rng.float() * 6.28);
-    A.put('barrel_blue', cx - 1.1, 0, cz + 0.85, rng.float() * 6.28);
-    A.put('pallet', cx + 0.2, 0, cz + 1.4, rng.float() * 6.28);
-  }
-  for (const [jx, jz, ry] of [
-    [-4.2, -16.5, 0], [4.2, 16.5, 0], [-16.5, 4.2, Math.PI * 0.5], [16.5, -4.2, Math.PI * 0.5],
-    [-4.2, 16.5, 0.1], [4.2, -16.5, -0.1],
-  ]) {
-    A.put('jersey', jx, 0, jz, ry);
-    A.box('concrete', jx, 0.45, jz, 2.0, 0.9, 0.6, ry);
-  }
-  sandbagWall(A, rng, -5.5, -21, 0, 2.8, 3, 0);
-  sandbagWall(A, rng, 5.5, 21, 0, 2.8, 3, 0);
-  for (const [lx, lz, ry] of [[-22, -18, 0.7], [22, -18, -0.7], [-22, 18, 2.4], [22, 18, -2.4]]) {
-    A.put('lamp_post', lx, 0, lz, ry);
-    A.put('lamp_glass', lx, 5.2, lz, ry);
-  }
-  addAreaLights(A, [[0, 6.2, 0, 0xffd09a, 4.5, 18]]);
-
-  return {
-    infos,
-    occSpecs,
-    spawns: [
-      [-19.5, -20.0, Math.atan2(-19.5, -20.0), 'nw corner'],
-      [19.5, 20.0, Math.atan2(19.5, 20.0), 'se corner'],
-      [19.5, -20.0, Math.atan2(19.5, -20.0), 'ne corner'],
-      [-19.5, 20.0, Math.atan2(-19.5, 20.0), 'sw corner'],
-      [0, -21.5, Math.atan2(0, -21.5), 'north lane'],
-      [0, 21.5, Math.atan2(0, 21.5), 'south lane'],
-      [-21.5, 0, Math.atan2(-21.5, 0), 'west lane'],
-      [21.5, 0, Math.atan2(21.5, 0), 'east lane'],
-    ],
-    bounds: new THREE.Box3(new THREE.Vector3(-H - 2, -2, -H - 2), new THREE.Vector3(H + 2, 18, H + 2)),
-    groundHeight: () => 0.02,
-    isOpen: (x, z, margin = 0.4) => Math.abs(x) < H - margin && Math.abs(z) < H - margin,
-  };
+  for (const [x, z] of [[-19.5, -20], [19.5, 20], [19.5, -20], [-19.5, 20], [0, -21.5], [0, 21.5], [-21.5, 0], [21.5, 0]]) C.reserve(x, z, 2.6);
+  perimeter(C, rng, H, ['restricted', 'tag1', 'tag2', 'danger', 'sector', 'poster']);
+  C.house(rng, { id: 'GATE_N', x: -10.5, z: -22.4, w: 6, d: 5.4, floors: 1, wallKey: 'block', streetSide: 2, damage: 0.3, shop: false });
+  C.house(rng, { id: 'GATE_S', x: 10.5, z: 22.4, w: 6, d: 5.4, floors: 1, wallKey: 'brick', streetSide: 0, damage: 0.3, shop: false });
+  const q = PI / 2;
+  stacks(C, rng, [
+    [-13.5, -13.5, 0, 0], [-9.5, -13.5, 0, 1, 1], [-13.5, -13.5, 0.03, 2, 0, 1], [12.5, -13, q, 2], [12.5, -9, q, 3, 1], [12.5, -13, q + 0.04, 0, 0, 1],
+    [-12.5, 12.5, q, 1], [-12.5, 8.6, q, 0, 1], [-12.5, 12.5, q - 0.03, 3, 0, 1], [13.5, 13.5, 0, 3], [9.5, 13.5, 0, 2, 1], [13.5, 13.5, 0.02, 1, 0, 1],
+    [0, -6.2, q, 0, 1], [0, 6.2, q, 2, 1], [-6.4, 0, 0, 1, 1], [6.4, 0, 0, 3, 1], [-20.5, 5, 0.32, 2], [20.5, -5, 0.32, 0],
+  ], ['#4f6f86', '#8a4a34', '#56694f', '#5a5f60']);
+  C.ramp(-13.5, -19.4, 0).ramp(13.5, 19.4, PI);
+  C.crane(0, -10, 1.2, 0, '#3f6a86').crane(0, 11, 1.2, 0, '#a5702c');
+  C.scene(rng, 'store', 0, 0, 0.3).reserve(0, 0, 4);
+  for (const [k, x, z, ry] of [['store', -20, -15, 1], ['power', 20, 15, 2], ['yard', -19, 14.5, 1.5], ['trash', 21.5, -13.5, -1.57], ['nest', -4.5, -19, 0], ['nest', 4.5, 19, PI], ['block', -3, 16, 0.1], ['block', 3, -16, -0.1], ['hesco', 18.5, 6.5, -1.4], ['hesco', -18.5, -5, 1.6]]) C.scene(rng, k, x, z, ry).reserve(x, z, 4.6);
+  for (const [x, z, ry] of [[-24.6, -10, 0], [24.6, -14, PI], [-24.6, 17, 0], [24.6, 9, PI]]) C.prop('lamp_post', x, 0, z, ry);
+  fill(C, rng, H, { n: 8, kinds: ['tyres', 'trash', 'store'] });
+  // the harbour beyond the fence
+  skyline(C, rng, H, { trees: 70, houses: [[0, -37, 33, 11, 3, 'brick'], [2, 37, 33, 11, 2, 'concrete'], [-37, 0, 11, 30, 2, 'metal_blue'], [37, 2, 11, 30, 3, 'plaster_cream'], [-38, -38, 15, 15, 4, 'concrete_dark'], [38, 38, 15, 15, 5, 'plaster_blue']] });
+  for (const [x, z] of [[-34, 27], [33, -28]]) C.silo(x, z, 0.9, 1.3);
+  C.crane(-6, -52, 1.3, 0.05, '#8a4a34');
+  return finishMap(C, H, weights, [[-19.5, -20, 'nw corner'], [19.5, 20, 'se corner'], [19.5, -20, 'ne corner'], [-19.5, 20, 'sw corner'], [0, -21.5, 'north lane'], [0, 21.5, 'south lane'], [-21.5, 0, 'west lane'], [21.5, 0, 'east lane']], { cover: () => [0, 0.12] });
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Map 3: OIL REFINERY (Rust-style central tower, refinery buildings & silos) */
-/* -------------------------------------------------------------------------- */
+/* ------------------------------------------------------ OIL REFINERY -- */
 
-function buildRustMap(A, rng) {
-  const infos = [];
-  const occSpecs = [];
+function buildRustMap(A, rng, C) {
   const H = 35;
-  buildFlatGround(A, H + 12, 'dirt', false);
-  addPerimeterWall(A, H, 4.2, 'metal_rust');
-
-  // Complete industrial refinery buildings on outer rim (doors, windows, roofs & interior bunkers)
-  const refBuildings = [
-    {
-      id: 'RST_CONTROL', x: -30, z: -12, w: 9, d: 11, floors: 2, wallKey: 'concrete', streetSide: 1, damage: 0.25, balconies: 0.4,
-      enterable: true, doorBays: { 1: 1 }, bayKinds: { 1: { 0: { 1: { kind: 'shop', drop: 0 } } } },
-      rooms: [{ walls: [], furnish: [{ kind: 'storage', x0: 0, z0: 0, x1: 1, z1: 1 }] }],
+  const weights = setting(A, C, {
+    half: H, layers: ['dirt', 'gravel', 'concrete', 'asphalt', 'grass'], tints: [[1.08, 0.98, 0.84], [1, 0.94, 0.84], [0.8, 0.78, 0.74], [0.9, 0.9, 0.9], [1.1, 1, 0.7]], wet: 0.8, green: 0.2, snow: 0,
+    paint(x, z, out) {
+      const n = fbm3(x * 0.07, 5, z * 0.07, 3);
+      const r = Math.max(Math.abs(x), Math.abs(z));
+      out[0] = smooth(0.48, 0.6, n);
+      out[1] = Math.max(smooth(7.5, 6, r), smooth(5.2, 4.4, Math.hypot(Math.abs(x) - 21, Math.abs(z) - 21))) * (0.6 + n * 0.7);
+      out[3] = smooth(H - 5, H + 3, r) * smooth(0.45, 0.6, 1 - n);
     },
-    {
-      id: 'RST_PUMP', x: 30, z: 12, w: 9, d: 11, floors: 1, wallKey: 'brick', streetSide: 3, damage: 0.3,
-      enterable: true, doorBays: { 3: 1 }, bayKinds: { 3: { 0: { 1: { kind: 'shop', drop: 0 } } } },
-      rooms: [{ walls: [], furnish: [{ kind: 'storage', x0: 0, z0: 0, x1: 1, z1: 1 }] }],
-    },
-    { id: 'RST_PLANT_N', x: -12, z: -42, w: 22, d: 10, floors: 2, wallKey: 'plaster_sand', streetSide: 2, damage: 0.35, doorBays: { 2: 2 } },
-    { id: 'RST_PLANT_S', x: 12, z: 42, w: 22, d: 10, floors: 2, wallKey: 'concrete', streetSide: 0, damage: 0.25, doorBays: { 0: 2 } },
-    {
-      id: 'RST_BUNKER_NE', x: 14, z: -28, w: 8, d: 7, floors: 1, wallKey: 'concrete', streetSide: 2, damage: 0.15,
-      enterable: true, doorBays: { 2: 1 }, bayKinds: { 2: { 0: { 1: { kind: 'shop', drop: 0 } } } },
-      rooms: [{ walls: [], furnish: [{ kind: 'storage', x0: 0, z0: 0, x1: 1, z1: 1 }] }],
-    },
-    {
-      id: 'RST_BUNKER_SW', x: -14, z: 28, w: 8, d: 7, floors: 1, wallKey: 'plaster_cream', streetSide: 0, damage: 0.15,
-      enterable: true, doorBays: { 0: 1 }, bayKinds: { 0: { 0: { 1: { kind: 'shop', drop: 0 } } } },
-      rooms: [{ walls: [], furnish: [{ kind: 'storage', x0: 0, z0: 0, x1: 1, z1: 1 }] }],
-    },
-  ];
-  for (const spec of refBuildings) addStructBuilding(A, rng, infos, occSpecs, spec);
-
-  // Central 3-tier Rust tower with walkable decks, railings & climbable ramps
-  const towerLevels = [
-    { y: 3.1, w: 9.2, d: 9.2, key: 'metal_dark' },
-    { y: 6.2, w: 6.4, d: 6.4, key: 'metal_rust' },
-  ];
-  for (const sx of [-4.0, 4.0]) {
-    for (const sz of [-4.0, 4.0]) {
-      A.add('metal_rust', BOX(A), LL(IDENT, sx, 3.6, sz, 0, 0.52, 7.2, 0.52));
-      A.box('metal', sx, 3.6, sz, 0.52, 7.2, 0.52);
-    }
-  }
-  for (const lv of towerLevels) {
-    A.add(lv.key, BOX_THIN(A), LL(IDENT, 0, lv.y, 0, 0, lv.w, 0.24, lv.d));
-    A.box('metal', 0, lv.y, 0, lv.w, 0.24, lv.d);
-    const rw = lv.w * 0.46;
-    A.add('metal_rust', BOX_THIN(A), LL(IDENT, 0, lv.y + 0.58, -lv.d * 0.5 + 0.1, 0, rw, 0.9, 0.14), { detail: true });
-    A.add('metal_rust', BOX_THIN(A), LL(IDENT, 0, lv.y + 0.58, lv.d * 0.5 - 0.1, 0, rw, 0.9, 0.14), { detail: true });
-    A.add('metal_rust', BOX_THIN(A), LL(IDENT, lv.w * 0.5 - 0.1, lv.y + 0.58, 0, 0, 0.14, 0.9, rw), { detail: true });
-  }
-  // Upper sniper nest canopy roof on top of Rust tower
-  A.add('metal_dark', BOX_THIN(A), LL(IDENT, 0, 8.8, 0, 0, 5.2, 0.22, 5.2));
-  addRamp(A, -6.5, 0, 0, 2.4, 3.1, 6.4, 'metal_dark');
-  addRamp(A, 0, 6.5, Math.PI * 0.5, 2.2, 3.1, 6.0, 'metal_rust');
-  blastWall(A, infos, occSpecs, 0, 0, 0, 3.8, 3.0, 3.8, 'metal_dark');
-
-  // 4 Domed Industrial Oil Silos + overhead pipeline network
-  for (const [tx, tz] of [[-21, -21], [21, -21], [-21, 21], [21, 21]]) {
-    addIndustrialSilo(A, infos, occSpecs, tx, tz, 3.2, 5.8, 'metal_rust');
-  }
-  for (const [px, pz, ry, len] of [
-    [-12, -21, Math.PI * 0.5, 16], [12, 21, Math.PI * 0.5, 16],
-    [-21, 0, 0, 34], [21, 0, 0, 34],
-  ]) {
-    const pipe = new THREE.CylinderGeometry(0.45, 0.45, len, 10);
-    pipe.rotateX(Math.PI * 0.5);
-    A.addOnce('metal_blue', pipe, LL(IDENT, px, 3.9, pz, ry), { masks: [0.55, 0.45, 0.35] });
-  }
-
-  // Shipping containers, concrete bunkers, wrecks, sandbags & crates across lanes
-  shippingContainer(A, infos, occSpecs, { x: -16, z: 0, ry: 0, key: 'metal_blue', open: true });
-  shippingContainer(A, infos, occSpecs, { x: 16, z: 0, ry: 0, key: 'metal_green' });
-  blastWall(A, infos, occSpecs, 0, -21, 0, 8.5, 2.8, 1.4, 'concrete');
-  blastWall(A, infos, occSpecs, 0, 21, 0, 8.5, 2.8, 1.4, 'concrete');
-  sandbagWall(A, rng, -9, -13, 0.4, 3.4, 3, 0);
-  sandbagWall(A, rng, 9, 13, 0.4, 3.4, 3, 0);
-  A.put('wreck', -9, 0, 14, 0.6);
-  A.box('metal', -9, 0.75, 14, 1.9, 1.5, 4.2, 0.6);
-  for (const [bx, bz] of [[-11, 8], [11, -8], [-25, -8], [25, 8], [8, -26], [-8, 26], [-18, 9], [18, -9]]) {
-    A.put('barrel_rust', bx, 0, bz, rng.float() * 6.28);
-    A.put('crate_c', bx + 1.4, 0, bz + 0.5, rng.float() * 6.28);
-    A.box('wood', bx + 1.4, 0.45, bz + 0.5, 0.9, 0.9, 0.9);
-  }
-  addAreaLights(A, [[0, 7.6, 0, 0xffc07a, 4.5, 18], [-29, 3.0, -12, 0xffc07a, 4.0, 12]]);
-
-  return {
-    infos,
-    occSpecs,
-    spawns: [
-      [-10, -28, Math.atan2(-10, -28), 'north bunker'],
-      [10, 28, Math.atan2(10, 28), 'south bunker'],
-      [27, -27, Math.atan2(27, -27), 'ne tank'],
-      [-27, 27, Math.atan2(-27, 27), 'sw tank'],
-      [-25, 0, Math.atan2(-25, 0), 'west pipe'],
-      [25, 0, Math.atan2(25, 0), 'east pipe'],
-      [-26, -26, Math.atan2(-26, -26), 'nw tank'],
-      [26, 26, Math.atan2(26, 26), 'se tank'],
-    ],
-    bounds: new THREE.Box3(new THREE.Vector3(-H - 2, -2, -H - 2), new THREE.Vector3(H + 2, 20, H + 2)),
-    groundHeight: () => 0.02,
-    isOpen: (x, z, margin = 0.4) => Math.abs(x) < H - margin && Math.abs(z) < H - margin,
-  };
+  });
+  const spawns = [[-10, -29, 'north bunker'], [8, 29, 'south bunker'], [27, -27, 'ne tank'], [-27, 27, 'sw tank'], [-25.5, 0, 'west pipe'], [25.5, 0, 'east pipe'], [-27, -28, 'nw tank'], [27, 28, 'se tank']];
+  for (const [x, z] of spawns) C.reserve(x, z, 3);
+  perimeter(C, rng, H, ['danger', 'fuel', 'voltage', 'tag1', 'bare', 'restricted']);
+  for (const h of [
+    { id: 'CONTROL', backDoor: false, x: -30, z: -13, w: 9, d: 11.4, floors: 2, wallKey: 'concrete', streetSide: 1, damage: 0.3 },
+    { id: 'PUMP', backDoor: false, x: 30, z: 13, w: 9, d: 11.4, floors: 2, wallKey: 'brick', streetSide: 3, damage: 0.4 },
+    { id: 'BUNKER_NE', x: 13, z: -29.5, w: 9, d: 7, floors: 1, wallKey: 'block', streetSide: 2, damage: 0.3 },
+    { id: 'BUNKER_SW', x: -13, z: 29.5, w: 9, d: 7, floors: 1, wallKey: 'plaster_sand', streetSide: 0, damage: 0.4 },
+  ]) C.skirt(rng, C.house(rng, { ...h, shop: false }), { density: 0.5 });
+  // the tower
+  C.prop('rusttower', 0, 0, 0, 0, { tint: '#7a5238' });
+  for (const sx of [-4, 4]) for (const sz of [-4, 4]) A.box('metal', sx, 3.05, sz, 0.5, 6.1, 0.5);
+  for (const sx of [-2.8, 2.8]) for (const sz of [-2.8, 2.8]) A.box('metal', sx, 7.4, sz, 0.34, 2.6, 0.34);
+  A.box('metal', 0, 3.0, 0, 9.2, 0.44, 9.2);
+  A.box('metal', 0, 6.1, 0, 6.4, 0.44, 6.4);
+  A.box('metal', 0, 9, 0, 6.8, 0.5, 6.8);
+  A.box('metal', 0, 1.4, 0, 3.3, 2.8, 3.3);
+  C.occ.push({ x: 0, y: 0, z: 0, w: 2.6, d: 2.6, h: 2.7, shrink: 0.02, top: 0.05 });
+  C.reserve(0, 0, 11);
+  C.infos.push({ spec: { id: 'TOWER', x: 0, z: 0, w: 9.2, d: 9.2, h: 9, floors: 3, enterable: true }, h: 9 });
+  C.ramp(-5.6, -1.6, 0, [1.05, 1.22, 1.15], '#5d5f5c').ramp(0, 7.6, PI, [1.2, 1.22, 1.18], '#6a4a34');
+  const up = new THREE.BoxGeometry(1.5, 0.16, 4.6).rotateX(-Math.atan2(3.1, 3.4));
+  A.collideGeo('metal', up, new THREE.Matrix4().makeRotationY(PI / 2).setPosition(-0.6, 4.7, 3.9));
+  up.dispose();
+  C.prop('ramp', -0.6, 3.2, 3.9, PI / 2, { s: [0.72, 1.16, 0.66], solid: false, tint: '#5d5f5c' });
+  C.loot.push([1.5, 1.5, 3.3], [0, 0, 6.35]);
+  for (const [x, z, t] of [[-21, -21, '#a9886a'], [21, -21, '#b3ab9a'], [-21, 21, '#8e9a94'], [21, 21, '#a8765a']]) C.silo(x, z, 0.76, 0.72, t);
+  for (const [x, z, ry] of [[-11.5, -21, 0], [-5.5, -21, 0], [5.5, 21, 0], [11.5, 21, 0], [-21, -6, PI / 2], [-21, 6.5, PI / 2], [21, -6.5, PI / 2], [21, 6, PI / 2]]) { C.prop('piperack', x, 0, z, ry, { tint: '#6a4a34' }); for (const s of [-1, 1]) for (const k of [-1.2, 1.2]) A.box('metal', x + (ry ? k : s * 3), 2.6, z + (ry ? s * 3 : k), 0.26, 5.2, 0.26); C.reserve(x, z, ry ? 3 : 6.4, ry ? 6.4 : 3); }
+  stacks(C, rng, [[-15, 0.5, 0, 0, 1], [15, -0.5, 0, 1], [15, -0.5, 0.05, 2, 0, 1]], ['#4f6f86', '#56694f', '#8a4a34']);
+  C.run('blastwall', -4.2, -15, 4.2, -15, { step: 1.2, occ: false }).run('blastwall', -4.2, 14.6, 4.2, 14.6, { step: 1.2 });
+  C.prop('column', 27.5, 0, -14, 1, { tint: '#a9a79c', s: 0.8 }).mark('CL', 27.5, -14, 2.4, 2.4, 14).prop('column', -28, 0, 14, 2, { tint: '#9a8a74', s: 0.7 }).mark('CL', -28, 14, 2.4, 2.4, 12);
+  for (const [k, x, z, ry] of [['wreck', -9.5, 14, 0.6], ['nest', -10, -13, 0.4], ['nest', 10.5, 13, 3.5], ['power', 9.5, -12, 0.2], ['store', -9, 7, 0.7], ['store', 9.6, -5.5, 2], ['yard', 0, -28, 0.1], ['hesco', 0, 27, PI], ['tyres', -16.5, 9.5, 0], ['parked', 28.5, -4, 0.1], ['wreck', -28.5, 6.5, 0.05]]) C.scene(rng, k, x, z, ry).reserve(x, z, 4.6);
+  fill(C, rng, H, { n: 16, kinds: ['store', 'rocks', 'tyres', 'trash', 'hesco', 'yard'], stains: 70 });
+  skyline(C, rng, H, { trees: 60, kinds: ['deadtree', 'oak', 'pine'], houses: [[-12, -48, 30, 14, 3, 'metal_rust'], [14, 48, 30, 14, 3, 'concrete'], [48, -10, 14, 24, 2, 'metal_dark'], [-48, 12, 14, 24, 2, 'brick_dark']] });
+  C.prop('stack', -44, 0, -40).prop('stack', 40, 0, 44).prop('gasball', 46, 0, 18, 0, { tint: '#c4bcac' }).prop('gasball', -46, 0, -16, 1, { tint: '#b8a48c' }).prop('cooltower', 74, -1, -66, 0);
+  C.silo(28, -46, 1.1, 1.1).silo(-28, 47, 1.1, 1.1);
+  return finishMap(C, H, weights, spawns, { cover: (x, z) => [0, 0.08 + 0.6 * weights.userData.at(x, z, 3)] });
 }
 
-/* -------------------------------------------------------------------------- */
-/*  Map 4: KILLHOUSE (Shoot House 3-Lane compound with 2-floor Shoothouse)    */
-/* -------------------------------------------------------------------------- */
+/* --------------------------------------------------------- KILLHOUSE -- */
 
-function buildShootHouseMap(A, rng) {
-  const infos = [];
-  const occSpecs = [];
+function buildShootHouseMap(A, rng, C) {
   const H = 36;
-  buildFlatGround(A, H + 12, 'concrete', true);
-  addPerimeterWall(A, H, 4.4, 'concrete');
-
-  // North & South Range Ready Bunkers behind sniper decks + East 2-Story CQB Shoothouse + West Junkyard Shed
-  const shBuildings = [
-    {
-      id: 'SH_OFFICE', x: 24.5, z: 0, w: 12, d: 16, floors: 2, wallKey: 'plaster_sand', streetSide: 3, damage: 0.2, balconies: 0.5,
-      enterable: true, doorBays: { 3: 1, 0: 1 }, bayKinds: { 3: { 0: { 1: { kind: 'shop', drop: 0 } } } },
-      stairFlights: [{ floor: 0, x: 0.2, z: 0.25, ry: 0, w: 1.2, railing: 'right' }],
-      rooms: [{ walls: [[0.52, 0, 0.52, 1, 0.36]], furnish: [{ kind: 'storage', x0: 0, z0: 0, x1: 1, z1: 1 }] }],
+  const weights = setting(A, C, {
+    half: H, layers: ['gravel', 'dirt', 'concrete', 'asphalt', 'grass'], tints: [[0.95, 0.92, 0.86], [1.05, 0.98, 0.88], [0.82, 0.81, 0.78], [0.95, 0.95, 0.95], [1.1, 1, 0.72]], wet: 0.8, green: 0.55, snow: 0,
+    paint(x, z, out) {
+      const n = fbm3(x * 0.07, 3, z * 0.07, 3);
+      out[0] = smooth(0.42, 0.58, n);
+      out[1] = smooth(13, 11, Math.abs(x)) * smooth(17, 15, Math.abs(z)) * (0.55 + n * 0.8);
+      out[2] = smooth(4, 3, Math.abs(Math.abs(x) - 17)) * 0.85;
+      out[3] = smooth(H - 6, H + 2, Math.max(Math.abs(x), Math.abs(z)));
     },
-    { id: 'SH_NORTH', x: 0, z: -42.5, w: 28, d: 10, floors: 2, wallKey: 'concrete', streetSide: 2, damage: 0.2, doorBays: { 2: 2 } },
-    { id: 'SH_SOUTH', x: 0, z: 42.5, w: 28, d: 10, floors: 2, wallKey: 'brick', streetSide: 0, damage: 0.2, doorBays: { 0: 2 } },
-    {
-      id: 'SH_GARAGE', x: -30.5, z: 18, w: 9, d: 13, floors: 1, wallKey: 'metal_rust', streetSide: 1, damage: 0.35,
-      enterable: true, doorBays: { 1: 1 }, bayKinds: { 1: { 0: { 1: { kind: 'shop', drop: 0 } } } },
-      rooms: [{ walls: [], furnish: [{ kind: 'storage', x0: 0, z0: 0, x1: 1, z1: 1 }] }],
-    },
-    {
-      id: 'SH_ANNEX_NW', x: -29.5, z: -22, w: 8.5, d: 9.5, floors: 1, wallKey: 'concrete', streetSide: 1, damage: 0.2,
-      enterable: true, doorBays: { 1: 1 }, bayKinds: { 1: { 0: { 1: { kind: 'shop', drop: 0 } } } },
-      rooms: [{ walls: [], furnish: [{ kind: 'storage', x0: 0, z0: 0, x1: 1, z1: 1 }] }],
-    },
-  ];
-  for (const spec of shBuildings) addStructBuilding(A, rng, infos, occSpecs, spec);
-
-  // North & South sniper peek tables + approach decks (classic Shoot House center lane!)
-  for (const sz of [-18.5, 18.5]) {
-    blastWall(A, infos, occSpecs, 0, sz, 0, 7.2, 1.18, 1.4, 'wood_dark');
-    addRamp(A, sz < 0 ? -4.8 : 4.8, sz, Math.PI * 0.5, 1.8, 0.6, 2.4, 'wood_dark');
+  });
+  const spawns = [[-14, -30, 'north spawn A'], [14, 30, 'south spawn B'], [0, -31, 'north sniper deck'], [0, 31, 'south sniper deck'], [-22, 28, 'west junkyard'], [25, -26, 'east office'], [-21, -29, 'nw flank'], [26, 26, 'se flank']];
+  for (const [x, z] of spawns) C.reserve(x, z, 3);
+  perimeter(C, rng, H, ['restricted', 'notice', 'unit', 'tag2', 'noentry', 'poster']);
+  for (const h of [
+    { id: 'OFFICE', x: 25, z: 0, w: 12, d: 16, floors: 2, wallKey: 'plaster_sand', streetSide: 3, damage: 0.35, doorBays: { 3: 1, 0: 1 } },
+    { id: 'GARAGE', x: -30, z: 18, w: 9, d: 13, floors: 1, wallKey: 'metal_rust', streetSide: 1, damage: 0.45 },
+    { id: 'ANNEX', x: -29.6, z: -21, w: 9, d: 9.4, floors: 2, wallKey: 'block', streetSide: 1, damage: 0.35 },
+  ]) C.skirt(rng, C.house(rng, { ...h, shop: false }), { density: 0.55 });
+  // the plywood killhouse in the middle
+  const wall = (x0, z0, x1, z1, o = {}) => C.run('boardwall', x0, z0, x1, z1, { tint: '#8a7a60', ...o });
+  wall(-11, -8.6, -5, -5.8).run('boardwall', 5, 5.8, 11, 8.6, { tint: '#8a7a60' });
+  C.run('blastwall', -10.6, 6.2, -5.2, 8.4, { step: 1.2 }).run('blastwall', 5.2, -8.4, 10.6, -6.2, { step: 1.2 });
+  wall(-9, 0, -3, 0, { gaps: [1] }); wall(3, 0, 9, 0, { gaps: [0] }); wall(0, -4.5, 0, -1.5); wall(0, 1.5, 0, 4.5); wall(-3, -12, 3, -12, { gaps: [1] }); wall(-3, 12, 3, 12, { gaps: [0] });
+  for (const s of [-1, 1]) {
+    for (const x of [-2.6, 0, 2.6]) C.prop('table_small', x, 0, s * 18.5, 0, { s: [1.5, 1.35, 1.3] });
+    C.scene(rng, 'nest', s * 5, s * 18.5, s > 0 ? PI : 0).reserve(s * 5, s * 18.5, 4).reserve(0, s * 18.5, 8, 2.5);
+    C.prop('sandbags', 0, 0, s * 9.2, s > 0 ? PI : 0).reserve(0, s * 9.2, 3.4, 1.6);
   }
-  // Center courtyard killhouse plywood maze walls & watchtower platform
-  blastWall(A, infos, occSpecs, -8.5, -6.5, 0.25, 6.2, 3.1, 0.45, 'wood_dark');
-  blastWall(A, infos, occSpecs, 8.5, 6.5, 0.25, 6.2, 3.1, 0.45, 'wood_dark');
-  blastWall(A, infos, occSpecs, -8.5, 7.5, -0.25, 5.4, 2.8, 0.45, 'concrete');
-  blastWall(A, infos, occSpecs, 8.5, -7.5, -0.25, 5.4, 2.8, 0.45, 'concrete');
-  blastWall(A, infos, occSpecs, 0, 0, 0, 3.2, 2.2, 0.6, 'wood_dark');
-
-  // West Lane: Junkyard corridor (shipping containers + wrecked vehicles + tires)
-  shippingContainer(A, infos, occSpecs, { x: -23.5, z: -11.0, ry: 0, key: 'metal_rust', open: true });
-  shippingContainer(A, infos, occSpecs, { x: -23.5, z: 11.0, ry: 0, key: 'metal_blue' });
-  A.put('wreck', -21.0, 0, 0, 0.35);
-  A.box('metal', -21.0, 0.75, 0, 1.9, 1.5, 4.2, 0.35);
-  A.put('wreck', -27.5, 0, -2.0, -0.2);
-  A.box('metal', -27.5, 0.8, -2.0, 2.0, 1.6, 4.6, -0.2);
-  for (const [cx, cz] of [[-12, -21], [12, 21], [-12, 18], [12, -18], [-4, -14], [4, 14]]) {
-    A.put('crate_c', cx, 0, cz, rng.float() * 6.28);
-    A.put('barrel_blue', cx + 1.2, 0, cz - 0.5, 0);
-    A.box('wood', cx, 0.45, cz, 0.9, 0.9, 0.9);
-  }
-
-  // East Lane flanking container + overhead gantry + central watch-deck ramp
-  shippingContainer(A, infos, occSpecs, { x: 23.5, z: -14.5, ry: 0, key: 'metal_green', open: true });
-  shippingContainer(A, infos, occSpecs, { x: 23.5, z: 14.5, ry: 0, key: 'metal_blue', open: true });
-  addGantryCrane(A, -12, 0, 26, 12.0, Math.PI * 0.5, 'metal_rust');
-  addRamp(A, -16.5, 0, Math.PI * 0.5, 2.0, 2.65, 5.4, 'wood_dark');
-  A.add('wood_dark', BOX_THIN(A), LL(IDENT, -12.8, 2.65, 0, 0, 3.2, 0.2, 3.2));
-  A.box('wood', -12.8, 2.65, 0, 3.2, 0.2, 3.2);
-
-  // Cover barriers, sandbags & crates across lanes
-  for (const [jx, jz, ry] of [[-2.4, 0, 0], [2.4, 0, 0], [-4.5, -11, 0.4], [4.5, 11, -0.4], [-15, -24, 0], [15, 24, 0]]) {
-    A.put('jersey', jx, 0, jz, ry);
-    A.box('concrete', jx, 0.45, jz, 2.0, 0.9, 0.6, ry);
-  }
-  sandbagWall(A, rng, 0, -10.5, 0, 3.2, 3, 0);
-  sandbagWall(A, rng, 0, 10.5, 0, 3.2, 3, 0);
-  addAreaLights(A, [[24.5, 3.2, 0, 0xffd088, 4.5, 14], [-30.5, 3.0, 18, 0xffc07a, 4.0, 12]]);
-
-  return {
-    infos,
-    occSpecs,
-    spawns: [
-      [-14, -30, Math.atan2(-14, -30), 'north spawn A'],
-      [14, 30, Math.atan2(14, 30), 'south spawn B'],
-      [0, -29, Math.atan2(0, -29), 'north sniper deck'],
-      [0, 29, Math.atan2(0, 29), 'south sniper deck'],
-      [-26, 22, Math.atan2(-26, 22), 'west junkyard'],
-      [26, -22, Math.atan2(26, -22), 'east office'],
-      [-26, -22, Math.atan2(-26, -22), 'nw flank'],
-      [26, 22, Math.atan2(26, 22), 'se flank'],
-    ],
-    bounds: new THREE.Box3(new THREE.Vector3(-H - 2, -2, -H - 2), new THREE.Vector3(H + 2, 18, H + 2)),
-    groundHeight: () => 0.02,
-    isOpen: (x, z, margin = 0.4) => Math.abs(x) < H - margin && Math.abs(z) < H - margin,
-  };
+  // west lane: junkyard; east lane: containers
+  stacks(C, rng, [[-23.5, -10, 0, 1, 1], [-23.5, 10.4, 0, 0], [-23.4, 10.4, 0.06, 2, 0, 1], [24, -14.5, 0, 2, 1], [24, 15.5, 0, 0, 1], [27.2, 15.4, 0.03, 1]], ['#4f6f86', '#8a4a34', '#56694f']);
+  for (const [k, x, z, ry] of [['wreck', -21, 0, 0.35], ['wreck', -27, -3.5, -0.2], ['parked', -31.5, 4.5, 0.1], ['store', -12, -21, 0.4], ['store', 12, 21, 3], ['tyres', -18.5, 5, 0], ['trash', -33, -6, 1.57], ['yard', 12, -20, 0.2], ['yard', -12.5, 20, 0.1], ['power', 17, -24, 0.6], ['hesco', -13.5, -13.5, 0.4], ['hesco', 13.5, 13.5, 3.5], ['block', 0, -25, 0], ['block', 0, 25, PI]]) C.scene(rng, k, x, z, ry).reserve(x, z, 4.6);
+  C.prop('scaffold', -13.2, 0, 0, -PI / 2);
+  A.box('wood', -13.2, 2.62, 0, 3.2, 0.12, 3.2);
+  for (const sx of [-1.5, 1.5]) for (const sz of [-1.5, 1.5]) A.box('metal', -13.2 + sx, 1.8, sz, 0.12, 3.6, 0.12);
+  C.reserve(-13.2, 0, 4).ramp(-17.4, 0, PI / 2, [0.8, 1, 1], '#7a6a56');
+  C.loot.push([-13.2, 0, 2.7]);
+  C.crane(-4, 0, 0.95, PI / 2, '#a5702c');
+  for (const [x, z, ry] of [[-16, -33, -PI / 2], [16, 33, PI / 2], [34, -18, PI], [-34, 8, 0]]) C.prop('lamp_post', x, 0, z, ry);
+  fill(C, rng, H, { n: 16, kinds: ['store', 'tyres', 'trash', 'block', 'nest'], stains: 70 });
+  skyline(C, rng, H, { trees: 110, houses: [[0, -48, 30, 12, 2, 'concrete'], [0, 48, 30, 12, 2, 'brick'], [49, 4, 13, 22, 3, 'metal_green'], [-49, -14, 13, 20, 2, 'metal_dark'], [-46, 34, 14, 14, 2, 'plaster_cream', 'gable']] });
+  C.prop('ctower', 46, 0, -36, 0, { tint: '#6c7460' }).prop('watertower', -48, 0, 14, 0, { tint: '#b5ab98' }).prop('mast', 44, 0, 34, 0, { tint: '#a24a36' });
+  return finishMap(C, H, weights, spawns, { cover: (x, z) => [0.6 * weights.userData.at(x, z, 3), 0.1 + 0.5 * weights.userData.at(x, z, 3)] });
 }
 
-export function buildCustomMap(mapId, A, rng) {
-  if (mapId === 'shipment') return buildShipmentMap(A, rng);
-  if (mapId === 'rust') return buildRustMap(A, rng);
-  if (mapId === 'shoothouse') return buildShootHouseMap(A, rng);
-  return null;
+export function buildCustomMap(mapId, A, rng, city) {
+  return { market: buildMarketMap, shipment: buildShipmentMap, rust: buildRustMap, shoothouse: buildShootHouseMap, warzone: buildWarzoneMap }[mapId]?.(A, rng, city) ?? null;
 }

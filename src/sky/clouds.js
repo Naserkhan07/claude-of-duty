@@ -199,7 +199,7 @@ vec4 skClouds( vec3 rayDir,
 
   if ( rayDir.y < -0.008 ) return vec4( 0.0 );
 
-  int octD = quality >= 2 ? 6 : 3;
+  int octD = quality >= 2 ? 6 : 5;
   int octL = quality >= 2 ? 4 : 2;
   // Cirrus gets two octaves where the cumulus gets six, and that is not a
   // performance decision. This deck is twenty kilometres away, where one screen
@@ -276,7 +276,7 @@ vec4 skClouds( vec3 rayDir,
       // probe again. The result parallaxes — tops lean away from the camera,
       // bases toward it — which is what gives the silhouette any depth at all.
       float dBase = skCumulusDensity( p0, octD );
-      vec2 shear = rayDir.xz * ( 0.85 * dBase / max( 0.10, rayDir.y ) );
+      vec2 shear = rayDir.xz * ( 0.20 * dBase / max( 0.24, rayDir.y ) );
       float d = max( skCumulusDensity( p0 + shear, octD ), dBase * 0.55 );
 
       if ( d > 0.003 ) {

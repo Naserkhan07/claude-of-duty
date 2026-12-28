@@ -4,17 +4,15 @@ import { el, setText, setStyle, ease, clamp01, damp } from './util.js';
 export class Prompt {
   constructor(parent) {
     this.root = el('div', 'ow-prompt', parent);
-    this.key = el('div', 'ow-key', this.root, 'F');
-    const col = el('div', null, this.root);
-    this.txt = el('div', 'ow-prompt-txt', col, 'INTERACT');
-    this.sub = el('div', 'ow-prompt-sub', col, '');
-    const bar = el('div', null, col);
-    bar.style.cssText =
-      'margin-top:calc(var(--u)*1);height:calc(1.5px * var(--k));background:rgba(255,255,255,.16);width:100%';
-    this.fill = el('i', null, bar);
-    this.fill.style.cssText =
-      'display:block;height:100%;width:100%;background:var(--amber);transform-origin:left;transform:scaleX(0)';
-    this.bar = bar;
+    this.root.dataset.key = 'KeyF'; // tappable on phones
+    const row = el('div', 'ow-prompt-row', this.root);
+    this.lead = el('span', null, row, 'Press');
+    this.key = el('div', 'ow-key', row, 'F');
+    this.verb = el('span', null, row, '');
+    this.txt = el('div', 'ow-prompt-txt', this.root, '');
+    this.sub = el('div', 'ow-prompt-sub', this.root, '');
+    this.bar = el('div', 'ow-prompt-bar', this.root);
+    this.fill = el('i', null, this.bar);
 
     this.shown = 0;
     this.active = false;
@@ -22,15 +20,25 @@ export class Prompt {
     setStyle(this.root, 'display', 'none');
   }
 
-  /** @param {object} p { key, text, sub, progress } */
+  /** @param {object} p { key, text, sub, progress, verb, color }. With a `verb` it reads "Press F to ...". A `×` key means it can't be done: `sub` says why. */
   set(p) {
     this.active = true;
+    const no = p.key === '×';
+    const busy = p.progress !== undefined;
     setText(this.key, p.key ?? 'F');
-    setText(this.txt, (p.text ?? 'INTERACT').toUpperCase());
-    setText(this.sub, (p.sub ?? '').toUpperCase());
+    setStyle(this.key, 'display', no ? 'none' : '');
+    const press = !no && !busy && p.verb !== undefined;
+    setText(this.lead, press ? 'Press' : '');
+    setText(this.verb, press ? p.verb : '');
+    setStyle(this.key.parentNode, 'display', no ? 'none' : '');
+    setText(this.txt, p.text ?? 'Interact');
+    setText(this.sub, p.sub ?? '');
     setStyle(this.sub, 'display', p.sub ? '' : 'none');
+    const c = no ? '#ff6a5a' : p.color ?? '#ffc23a';
+    setStyle(this.root, 'border-left-color', c);
+    setStyle(this.txt, 'color', c);
     this.progress = p.progress ?? 0;
-    setStyle(this.bar, 'display', p.progress !== undefined ? '' : 'none');
+    setStyle(this.bar, 'display', busy ? '' : 'none');
   }
 
   clear() {
@@ -71,6 +79,10 @@ export class Banner {
     setStyle(this.sub, 'display', sub ? '' : 'none');
     this.life = life;
     this.t = 0;
+  }
+
+  clear() {
+    this.t = 1;
   }
 
   update(dt) {

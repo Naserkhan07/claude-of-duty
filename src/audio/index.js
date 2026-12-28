@@ -29,6 +29,7 @@
  * picked up as well.
  */
 
+import { applyVolume } from '../core/settings.js';
 import { NoiseBank, SPEED_OF_SOUND, clamp, gain as mkGain } from './dsp.js';
 import { Mixer } from './mixer.js';
 import { SpatialField } from './spatial.js';
@@ -166,6 +167,7 @@ export class AudioSystem {
       this.bank = new NoiseBank(actx, this.rng.fork(), 2.4);
       this.mixer = new Mixer(actx, this.rng.fork(), {});
       this.mixer.buildReverbs();
+      applyVolume(this.ctx);
       this.field = new SpatialField(actx, this.mixer, this.ctx);
       this.ambience = new Ambience(actx, this.bank, this.mixer, this.field, this.rng.fork());
       this.ambience.start();
@@ -695,6 +697,7 @@ export class AudioSystem {
   }
 
   _onDamageDealt(p) {
+    if (p?.by || p?.friendly) return; // bots hitting each other
     if (!this.running || !p) return;
     // "Damage dealt TO p.target" — `ai` also uses this for rounds that hit the
     // player, and a hitmarker tick for being shot at is backwards. Incoming

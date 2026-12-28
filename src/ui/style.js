@@ -93,6 +93,18 @@ const CSS = `
   text-shadow: var(--sh);
 }
 .ow-layer { position:absolute; inset:0; }
+.ow-under{position:absolute;inset:0;background:radial-gradient(ellipse at 50% 20%,rgba(52,128,132,.52),rgba(8,44,54,.88))}
+.ow-under[hidden]{display:none}
+.ow-board{position:absolute;left:var(--pad);top:calc(var(--pad) + 214px * var(--k));width:calc(178px * var(--k));font-size:calc(11px * var(--k))}
+.ow-board p{display:flex;justify-content:space-between;margin:0 0 2px;padding:calc(4px * var(--k)) calc(8px * var(--k));background:rgba(10,14,17,.6);color:var(--enemy)}
+.ow-board .us{color:var(--friend)}.ow-board .me{color:#fff;font-weight:700}
+.ow-scope { position:absolute; inset:0; display:none; background:radial-gradient(circle at center, transparent 0 39vh, rgba(0,0,0,.55) 40vh, #050607 41.5vh); }
+.ow-scope.on { display:block; }
+.ow-scope::before, .ow-scope::after { content:''; position:absolute; background:linear-gradient(90deg,#0a0c0d 0 calc(50% - 7vh),rgba(10,12,13,.85) 0 calc(50% + 7vh),#0a0c0d 0); }
+.ow-scope::before { left:calc(50% - 40vh); width:80vh; top:50%; height:2px; margin-top:-1px; clip-path:polygon(0 0,46% 0,46% 100%,54% 100%,54% 0,100% 0,100% 100%,0 100%); }
+.ow-scope::after { top:calc(50% - 40vh); height:80vh; left:50%; width:2px; margin-left:-1px; background:#0a0c0d; clip-path:polygon(0 0,100% 0,100% 46%,0 46%,0 54%,100% 54%,100% 100%,0 100%); }
+.ow-scope i { position:absolute; left:50%; top:50%; width:4px; height:4px; margin:-2px; border-radius:50%; background:#ff4530; box-shadow:0 0 6px #ff4530; }
+.ow-fps { position:absolute; right:calc(14px*var(--k)); top:calc(6px*var(--k)); z-index:60; font:600 calc(13px*var(--k))/1 var(--ff); color:#fff; text-shadow:0 1px 3px #000; }
 
 /* ============================================================== crosshair */
 .ow-cross { position:absolute; left:50%; top:50%; width:0; height:0; }
@@ -162,77 +174,30 @@ const CSS = `
   background: radial-gradient(ellipse 76% 70% at 50% 50%, rgba(0,0,0,0) 64%, rgba(150,14,10,.34) 100%);
 }
 
-/* ====================================================== vitals (bottom left)
-   The most important number on the screen, so it gets the mirror position to
-   the ammo block: bottom-left of the safe area, labelled, with a numeric
-   readout and a genuinely dark track so the empty part of the bar is legible
-   over sunlit gravel. Armour is a visually distinct second row — thinner,
-   cyan, plate-segmented — so it can never be mistaken for health. */
-.ow-vitals {
-  position:absolute; left:var(--pad); bottom:var(--pad);
-  width: calc(196px * var(--k));
+/* ==================================================== vitals (bottom centre)
+   Name, armour and health on one dark plate, laid out like the player panel of
+   T6-Battle-Royale by SoyRA (MIT). The plate keeps it readable over the gun. */
+.ow-hud .ow-vitals.ow-vitals {
+  position:absolute; left:50%; bottom: calc(14px * var(--k)); transform: translateX(-50%);
+  width: calc(258px * var(--k)); padding: calc(5px * var(--k)) calc(7px * var(--k));
+  background: rgba(0,0,0,.6);
 }
-.ow-vt-head {
-  display:flex; align-items:baseline; justify-content:space-between;
-  margin-bottom: calc(var(--u) * 1.1);
-}
-.ow-vt-lbl {
-  font-size: calc(9.5px * var(--k)); letter-spacing:.24em; color: var(--ink-2);
-  text-shadow: var(--sh-o1);
-}
-.ow-vt-num {
-  font-family: var(--fd); font-size: calc(26px * var(--k)); font-weight:700;
-  letter-spacing:.02em; line-height:.85; color: var(--ink);
-  text-shadow: var(--o2), 0 0 calc(12px * var(--k)) rgba(0,0,0,.5);
-  will-change: color, transform;
-}
-.ow-vt-num i {
-  font-style:normal; font-family: var(--ff); font-size: calc(11px * var(--k));
-  color: var(--ink-3); letter-spacing:.1em; margin-left: calc(2px * var(--k));
-}
-/* health track: dark well + hairline, five 20 HP segments */
-.ow-vt-track {
-  position:relative; height: calc(9px * var(--k));
-  background: rgba(5,9,12,.72);
-  box-shadow: inset 0 0 0 1px rgba(0,0,0,.55), 0 0 0 1px rgba(216,232,240,.16),
-              0 calc(1px * var(--k)) calc(4px * var(--k)) rgba(0,0,0,.5);
-  overflow:hidden;
-}
-.ow-vt-track > i {
-  position:absolute; left:0; top:0; bottom:0; width:100%;
-  transform-origin:left center;
-  background: linear-gradient(to bottom, #fbfdfc 0%, #e1e7e4 46%, #b3bcb9 100%);
-  will-change: transform;
-}
-.ow-vt-track > u {
-  position:absolute; left:0; right:0; top:0; bottom:0;
-  background-image: repeating-linear-gradient(to right,
-    rgba(0,0,0,0) 0, rgba(0,0,0,0) calc(20% - 1px),
-    rgba(4,8,11,.85) calc(20% - 1px), rgba(4,8,11,.85) 20%);
-}
-.ow-vitals.low .ow-vt-track > i { background: linear-gradient(to bottom, #ffd98a, #f2a01c); }
-.ow-vitals.low .ow-vt-num { color: var(--amber); }
-.ow-vitals.crit .ow-vt-track > i { background: linear-gradient(to bottom, #ff8b7a, #e02414); }
-.ow-vitals.crit .ow-vt-num { color: var(--red); }
-
-/* armour: thinner, cyan, plate-segmented, its own label */
-.ow-armour {
-  display:flex; align-items:center; gap: calc(var(--u) * 1.4);
-  margin-top: calc(var(--u) * 1.5);
-}
-.ow-armour .ow-vt-lbl { color: rgba(150,206,238,.7); }
-.ow-arm-plates { display:flex; gap: calc(var(--u) * .8); flex:1; }
-.ow-plate {
-  flex:1; height: calc(5px * var(--k));
-  background: rgba(5,9,12,.7);
-  box-shadow: inset 0 0 0 1px rgba(0,0,0,.5), 0 0 0 1px rgba(121,190,230,.18);
-  position:relative; overflow:hidden;
-}
-.ow-plate i {
-  position:absolute; left:0; top:0; bottom:0; width:100%;
-  background: linear-gradient(to bottom, #bde9ff, #3ba6e2);
-  transform-origin: left center;
-}
+.ow-hud .ow-vt-name.ow-vt-name { position:absolute; left:0; right:0; bottom:100%; padding-bottom: calc(3px * var(--k)); text-align:center;
+  font-size: calc(12.5px * var(--k)); color:#fff; text-shadow: var(--sh-o1); }
+.ow-vt-row { display:grid; grid-template-columns: calc(11px * var(--k)) 1fr calc(28px * var(--k)); align-items:center;
+  column-gap: calc(6px * var(--k)); color:#fff; line-height:1; }
+.ow-hud .ow-vt-row + .ow-vt-row { margin-top: calc(4px * var(--k)); }
+.ow-vt-row svg { display:block; width:100%; }
+.ow-vt-row b { font: 700 calc(12.5px * var(--k))/1 var(--fd); text-align:right; }
+.ow-vt-row.arm { color:#59ccff; }
+.ow-vt-segs { display:flex; gap: calc(2px * var(--k)); }
+.ow-vt-segs span { flex:1; height: calc(6px * var(--k)); background: rgba(89,204,255,.22); }
+.ow-vt-segs i { display:block; height:100%; background:#59ccff; transform-origin:left; }
+.ow-vt-track { position:relative; height: calc(9px * var(--k)); background: rgba(255,255,255,.2); overflow:hidden; }
+.ow-vt-track i { position:absolute; inset:0; background:#fff; transform-origin:left; will-change:transform; }
+.ow-vt-track i.heal { background:#5fd46b; }
+.ow-vitals.low .ow-vt-track i:not(.heal) { background:#ffc23a; } .ow-vitals.low .hp b { color:#ffc23a; }
+.ow-vitals.crit .ow-vt-track i:not(.heal) { background:#ff4a38; } .ow-vitals.crit .hp b { color:#ff6a5a; }
 
 /* ================================================================== ammo
    The whole block is ONE column of fixed width (--ammo-w) pinned to the right
@@ -435,14 +400,16 @@ const CSS = `
   transform: translateX(-50%);
   display:flex; align-items:center; gap: calc(var(--u) * 2.5);
   font-size: calc(11px * var(--k)); letter-spacing:.18em;
-  color: var(--ink-2); text-shadow: var(--sh-o1);
+  color: var(--ink); text-shadow: var(--sh);
+  background: rgba(10,14,17,.6);
 }
 .ow-match b { font-family: var(--fd); font-size: calc(19px * var(--k)); font-weight:700;
   letter-spacing:.04em; }
-.ow-match .us { color: var(--friend); }
-.ow-match .them { color: var(--enemy); }
+.ow-match .us, .ow-match .them { min-width: calc(46px * var(--k)); padding: calc(3px * var(--k)) calc(8px * var(--k)); text-align:center;
+  color:#fff; background: linear-gradient(to right, rgba(38,104,160,.9), rgba(60,140,205,.9)); }
+.ow-match .them { background: linear-gradient(to left, rgba(150,44,30,.9), rgba(205,72,52,.9)); }
 .ow-match .clock { color: var(--ink); font-variant-numeric: tabular-nums; }
-.ow-match .sep { width:1px; height: calc(11px * var(--k)); background: var(--hair); }
+.ow-match .sep { display:none; width:1px; height: calc(11px * var(--k)); background: var(--hair); }
 
 /* =============================================================== minimap */
 .ow-minimap {
@@ -540,25 +507,26 @@ const CSS = `
 .ow-dn.armour { color: var(--cyan); }
 
 /* ================================================================ prompt */
-.ow-prompt {
-  position:absolute; left:50%; top:58%;
+.ow-hud .ow-prompt.ow-prompt {
+  position:absolute; left:50%; top:63%;
   transform: translate(-50%,-50%);
-  display:flex; align-items:center; gap: calc(var(--u) * 2);
+  min-width: calc(260px * var(--k)); padding: calc(6px * var(--k)) calc(16px * var(--k)) calc(7px * var(--k));
+  background: rgba(0,0,0,.66); border-left: calc(4px * var(--k)) solid #ffc23a;
+  text-align:center; line-height:1.25;
   will-change: opacity, transform;
 }
-.ow-key {
-  min-width: calc(22px * var(--k)); height: calc(22px * var(--k));
-  padding: 0 calc(var(--u) * 1.2);
+.ow-prompt-row { display:flex; align-items:center; justify-content:center; gap: calc(6px * var(--k));
+  font-size: calc(12.5px * var(--k)); color:#fff; }
+.ow-hud .ow-prompt .ow-key.ow-key {
+  min-width: calc(17px * var(--k)); height: calc(17px * var(--k)); padding: 0 calc(4px * var(--k));
   display:flex; align-items:center; justify-content:center;
-  font-size: calc(11px * var(--k)); letter-spacing:.06em;
-  border: 1px solid rgba(255,255,255,.55); border-radius: calc(2px * var(--k));
-  background: rgba(8,11,14,.42);
-  box-shadow: 0 1px 3px rgba(0,0,0,.7), inset 0 1px 0 rgba(255,255,255,.14);
-  text-shadow: var(--sh-hard);
+  font-size: calc(11.5px * var(--k)); line-height:1; color:#ffd36a;
+  border: 1px solid #e9b23c; background: rgba(0,0,0,.6);
 }
-.ow-prompt-txt { font-size: calc(12px * var(--k)); letter-spacing:.2em; text-shadow: var(--sh); }
-.ow-prompt-sub { font-size: calc(9.5px * var(--k)); letter-spacing:.2em; color:var(--ink-2); }
-.ow-prompt-arc { position:absolute; left:calc(-6px * var(--k)); top:50%; }
+.ow-hud .ow-prompt .ow-prompt-txt.ow-prompt-txt { font: 700 calc(19px * var(--k))/1.15 var(--fd); letter-spacing:.02em; margin-top: calc(2px * var(--k)); }
+.ow-prompt-sub { font-size: calc(11.5px * var(--k)); color:#dfe6ea; }
+.ow-hud .ow-prompt .ow-prompt-bar { height: calc(3px * var(--k)); margin-top: calc(6px * var(--k)); background: rgba(255,255,255,.18); }
+.ow-prompt-bar i { display:block; height:100%; background:#fff; transform-origin:left; transform:scaleX(0); }
 
 /* ================================================================ banner */
 .ow-banner {

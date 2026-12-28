@@ -54,6 +54,8 @@ uniform vec3 uGroundAlbedo;
 uniform float uHorizonMurk;       // city haze piled up at eye level
 uniform vec2 uSkyRolloff;         // x knee (scene radiance), y overshoot room
 uniform int uSkyQuality;
+uniform sampler2D uHdri;          // upper half of an equirect, sun at its centre
+uniform vec4 uHdriMap;            // x sun azimuth, y gain, z latitude of the bottom row / PI, w 1 when in use
 
 float owSkLum( vec3 c ) { return dot( c, vec3( 0.2126, 0.7152, 0.0722 ) ); }
 
@@ -169,6 +171,15 @@ vec3 skMoonDisc( vec3 rayDir, float theta, int oct ) {
 vec3 skSample( vec3 rayDir, int quality ) {
   vec3 ambSky = skAmbientSky();
   vec3 ambHor = skAmbientHorizon();
+  if ( uHdriMap.w > 0.5 ) {
+    vec2 at = vec2( ( atan( rayDir.z, rayDir.x ) - uHdriMap.x ) * 0.15915494 + 0.5, asin( clamp( rayDir.y, 0.004, 1.0 ) ) * 0.31830989 );
+    vec3 hdr = textureLod( uHdri, vec2( at.x, ( at.y - uHdriMap.z ) / ( 0.5 - uHdriMap.z ) ), 0.0 ).rgb * uHdriMap.y;
+    // the far side of the horizon is haze over land, not the photograph's desert
+    vec3 below = mix( ambHor, uGroundAlbedo * ( ambHor + uSunIrradiance * max( 0.0, uSunDir.y ) / SK_PI ), smoothstep( 0.0, 0.3, -rayDir.y ) );
+    hdr = skRolloff( mix( hdr, below, smoothstep( 0.0, -0.06, rayDir.y ) ) );
+    if ( quality > 0 || rayDir.y > 0.0 ) hdr += skSunDisc( rayDir, skSafeAcos( dot( rayDir, uSunDir ) ) );
+    return hdr;
+  }
 
   vec3 col = skSkyView( rayDir, uSunDir );
 

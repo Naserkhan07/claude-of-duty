@@ -100,6 +100,7 @@ export class Ambience {
     e.growth = o.growth ?? 3;
     e.ember = o.ember ?? 0;
     e.haze = o.haze ?? 0;
+    e.density = o.density ?? 1;
     e.object = null;
     e.tag = this._tag++;
     return e.tag;
@@ -158,7 +159,7 @@ export class Ambience {
     const d = e.dark;
     s.r0 = d; s.g0 = d * 0.97; s.b0 = d * 0.94;
     s.r1 = d * 1.9; s.g1 = d * 1.86; s.b1 = d * 1.8;
-    s.alpha = rng.range(0.3, 0.55);
+    s.alpha = Math.min(1, rng.range(0.3, 0.55) * (e.density ?? 1));
     s.alphaCurve = 1.7;
     s.soft = 0.8;
     s.turb = r * 0.5;

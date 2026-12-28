@@ -9,7 +9,8 @@
  *   weapon.js     the carried carbine / long rifle, baked into the character
  *   textures.js   tiling PBR sets: camo cloth, cordura, skin, polymer, steel
  *   soldier.js    variant assembly -> one skinned geometry + material list
- *   clips.js      hand-authored pose layers (idle/walk/run/crouch/hit/recoil…)
+ *   motion.js     recorded movement (MotionBricks, see tools/motion) played on the rig
+ *   clips.js      the small layers on top: aiming, recoil, flinching
  *   animator.js   layered blending + aim, look-at, arm and foot IK
  *   nav.js        walkability grid from the physics BVH, A*, string pulling,
  *                 cover point extraction and scoring
@@ -37,14 +38,17 @@
  *   damage:dealt (enemy hitting the player), actor:death
  */
 
+import { loadMotion } from './motion.js';
 import * as THREE from 'three';
-import { SoldierMaterials } from './textures.js';
-import { buildSoldier, resolveMaterials, MATERIAL_SLOTS, VARIANTS } from './soldier.js';
+import { OperatorKit } from './operators.js';
+import { ROSTER, SIDES } from './roster.js';
+
+/** How many different operators each side brings. */
+const CAST = 5;
 import { RIG } from './rig.js';
 import { NavGrid, CoverMap } from './nav.js';
 import { Agent, STATE } from './agent.js';
 import { Squad } from './squad.js';
-import { GroundShadows } from './grounding.js';
 
 export class AiSystem {
   static id = 'ai';
@@ -58,16 +62,12 @@ export class AiSystem {
     ctx.scene.add(this.root);
 
     const t0 = performance.now();
-    this.materials = new SoldierMaterials(this.rng.fork(), {
-      size: 256,
-      anisotropy: ctx.config.q.anisotropy ?? 8,
-      camo: ['arid', 'woodland', 'urban'],
-    });
-    // Contact occlusion under every actor. Without it the cast shadow alone
-    // leaves them hovering: see grounding.js.
-    this.ground = new GroundShadows(this.root, 16);
     this._variants = new Map();
+    [this.kit] = await Promise.all([new OperatorKit().load(ctx.config.quality ?? 'high'), loadMotion()]);
     this.agents = [];
+    /** Every SoldierBody on the field or on the lobby floor. */
+    this.wearers = new Set();
+    this._pickCast();
     this.squads = [];
     this.targetBots = 6;
     this.autoRespawn = true;
@@ -123,20 +123,7 @@ export class AiSystem {
     this._lodStats = { irrelevant: 0 };
 
     this._wireEvents(ctx);
-    console.info(
-      `[ai] materials ${(performance.now() - t0).toFixed(0)}ms ` +
-        `(${this.materials.bakeMs.toFixed(0)}ms texture bake)`
-    );
-    // The albedo budget is only real if it is measured. Print what every camo
-    // bake actually landed on, so a drift out of 0.09-0.32 is visible in the
-    // capture log instead of only in the critic's histogram.
-    for (const k in this.materials.camoStats ?? {}) {
-      const s = this.materials.camoStats[k];
-      console.info(
-        `[ai] camo ${k}: map mean ${s.mean.toFixed(3)} (was ${s.was.toFixed(3)}) ` +
-          `range ${s.min.toFixed(3)}-${s.max.toFixed(3)} sd ${s.sd.toFixed(3)}`
-      );
-    }
+    console.info(`[ai] operators and motion ${(performance.now() - t0).toFixed(0)}ms`);
 
     // Navigation, the garrison and every character shader, DURING BOOT.
     //
@@ -180,14 +167,118 @@ export class AiSystem {
     } else {
       p.y = this.groundAt(p.x, p.z);
     }
-    const variants = ['vanguard', 'irregular', 'breacher'];
-    const v = variants[this.rng.int(0, variants.length - 1)];
+    const v = this.pickOperator(1);
     let squad = this.squads[this.rng.int(0, Math.max(0, this.squads.length - 1))];
     if (!squad) squad = this.createSquad();
     const others = pool.slice(0, 3).map((x) => x.position.clone());
     const a = this.spawn(v, p, sp.yaw ?? 0, others.length ? { patrol: others } : undefined);
     squad.add(a);
     return true;
+  }
+
+  /**
+   * Contacts for the minimap. Like the real thing: a man shows for two seconds
+   * after he fires, or while a UAV is up.
+   */
+  getHudActors() {
+    const out = this._hud ?? (this._hud = []);
+    out.length = 0;
+    const now = this.ctx.time.elapsed;
+    for (const a of this.agents) {
+      if (a.alive && (a.team === 0 || now < (this.uavUntil ?? -1) || now - (a.lastShot ?? -99) < 2)) out.push(a);
+    }
+    return out;
+  }
+
+  /* ---------------- sides ----------------
+   * team 0 is the player's; every other number is its own side, so a free-for-all
+   * is simply one team per man. */
+
+  isHostile(agent, foe) {
+    if (!foe) return false;
+    if (foe === 'player') {
+      const p = this.ctx.peek('player');
+      return agent.team !== 0 && !this.playerHidden && !p?.dead && (!p?.driver || p.driver.vulnerable);
+    }
+    return foe.alive && foe.team !== agent.team;
+  }
+
+  foePosition(foe, out) {
+    if (foe === 'player') return this.playerPosition(out);
+    return out.set(foe.position.x, foe.position.y + (foe.crouch ? 0.85 : 1.25) * foe.scale, foe.position.z);
+  }
+
+  /** Nearest enemy, strongly preferring one we have a clear line to. */
+  pickFoe(agent) {
+    let best = null;
+    let bestScore = Infinity;
+    const eye = this._foeEye ?? (this._foeEye = new THREE.Vector3());
+    const at = this._foeAt ?? (this._foeAt = new THREE.Vector3());
+    eye.set(agent.position.x, agent.position.y + agent.eyeHeight, agent.position.z);
+    const consider = (foe) => {
+      if (!this.isHostile(agent, foe)) return;
+      const d = eye.distanceTo(this.foePosition(foe, at));
+      if (d > agent.viewRange && foe !== 'player') return;
+      // cheap distance test first: a ray only for someone who could win
+      let score = d + (foe === agent.foe ? -4 : 0);
+      if (score >= bestScore) return;
+      if (this.phys && d < agent.viewRange && !this.phys.lineOfSight(eye, at, this.phys.MASK.SIGHT)) score += 200;
+      if (score < bestScore) {
+        bestScore = score;
+        best = foe;
+      }
+    };
+    consider('player');
+    for (const o of this.agents) if (o !== agent) consider(o);
+    return best;
+  }
+
+  /** Walkable ground near a point, or null. */
+  openCell(x, z, y = null, rings = 6) {
+    const g = this.grid;
+    if (!g) return null;
+    const i = g.nearest(x, z, y, rings, 1.4);
+    if (i < 0) return null;
+    return new THREE.Vector3(g.worldX(i % g.nx), g.floor[i], g.worldZ((i / g.nx) | 0));
+  }
+
+  /** Drop one soldier in for a match. `o`: { x, z, team, name, variant, ... }. */
+  spawnSoldier(o) {
+    const p = this.openCell(o.x, o.z, o.y ?? null);
+    if (!p) return null;
+    const a = this.spawn(o.variant ?? 'vanguard', p, o.yaw ?? this.rng.range(-3, 3), o);
+    if (a.team === 0) {
+      // a chevron overhead, or the player shoots his own side
+      const m = new THREE.Sprite(this._friendMat());
+      m.scale.set(0.24, 0.24, 1);
+      m.position.y = 2.12;
+      a.group.add(m);
+      a.marker = m;
+    }
+    return a;
+  }
+
+  _friendMat() {
+    if (this._friendMaterial) return this._friendMaterial;
+    const c = document.createElement('canvas');
+    c.width = c.height = 32;
+    const g = c.getContext('2d');
+    g.fillStyle = '#54c8ff';
+    g.beginPath();
+    g.moveTo(3, 7);
+    g.lineTo(29, 7);
+    g.lineTo(16, 27);
+    g.fill();
+    const map = new THREE.CanvasTexture(c);
+    this._friendMaterial = new THREE.SpriteMaterial({ map, fog: false, depthWrite: false });
+    return this._friendMaterial;
+  }
+
+  /** Remove every soldier, live or dead. */
+  clearAgents() {
+    for (const a of this.agents) a.dispose();
+    this.agents.length = 0;
+    this.squads.length = 0;
   }
 
   /** Rebuild navigation grid and repopulate squads after switching maps. */
@@ -253,13 +344,16 @@ export class AiSystem {
     const out = { ok: false, materials: 0, programs: 0, ms: 0 };
     this._prewarmed = out;
     try {
-      const mats = [];
+      await this.kit.want([...this.cast.flat(), 'bulwark']);
+      const mats = [...this.kit.people.values()].map((p) => p.material);
       const seen = new Set();
-      for (const name in VARIANTS) {
-        for (const m of resolveMaterials(name, MATERIAL_SLOTS, this.materials)) {
-          if (m && !seen.has(m)) { seen.add(m); mats.push(m); }
+      for (const id in ROSTER) {
+        for (const sheet of [0, 1]) {
+          const m = this.kit.material(sheet, this.kit.resolve(id).camo);
+          if (!seen.has(m)) { seen.add(m); mats.push(m); }
         }
       }
+      for (const s of [0, 1]) mats.push(this.kit.gunMaterial(s));
       // the thrown grenade's mesh is built on the first throw, mid-firefight
       this._ensureGrenade();
       out.materials = mats.length + 1;
@@ -358,7 +452,8 @@ export class AiSystem {
       // anyone near the line of fire also feels suppressed by it.
       for (const a of this.agents) {
         if (!a.alive) continue;
-        a.hear(e.origin, 90);
+        if (a.team === 0) continue; // the player's own side
+        a.hear(e.origin, e.weapon?.suppressed ? 26 : 90);
         if (e.dir) {
           const d = this._distanceToRay(a.position, e.origin, e.dir, a.eyeHeight);
           if (d < 2.6) a.suppress(0.45 * (1 - d / 2.6) + 0.12);
@@ -380,6 +475,12 @@ export class AiSystem {
       if (!e || e.alreadyApplied || !e.target || !(e.target instanceof Agent)) return;
       const a = e.target;
       if (!a.alive) return;
+      // `by` is set by physics while one of ours is firing; otherwise the player.
+      if ((e.by ? e.by.team : 0) === a.team) {
+        e.friendly = true;
+        return;
+      }
+      a.killer = e.by ?? 'player';
       const amount = e.amount * this._falloff(e.point);
       a.applyDamage(amount, e.headshot ? 'head' : e.part ?? 'torso', e.point ?? a.position, e.incident);
       if (!a.alive) e.killed = true;
@@ -393,6 +494,8 @@ export class AiSystem {
       origin.y += 0.5;
       for (const a of this.agents) {
         if (!a.alive) continue;
+        if (e.source === 'player' && a.team === 0) continue;
+        a.killer = e.source === 'player' ? 'player' : null;
         const dx = a.position.x - e.position.x;
         const dy = (a.position.y + 0.9) - e.position.y;
         const dz = a.position.z - e.position.z;
@@ -452,12 +555,46 @@ export class AiSystem {
   /* assets                                                             */
   /* ================================================================== */
 
+  /** A random operator for a side: 0 is the player's, anything else is hostile. */
+  pickOperator(team = 1) {
+    const pool = this.cast[team === 0 ? 0 : 1];
+    return pool[this.rng.int(0, pool.length - 1)];
+  }
+
+  /** A few faces per side for this visit: each has textures of its own, and fifty sets would not fit. */
+  _pickCast() {
+    this.cast = SIDES.map((side) => {
+      const own = side.filter((id) => this.kit.made.has(id));
+      const pool = own.length >= CAST ? own : [...side].sort((a, b) => this.kit.made.has(b) - this.kit.made.has(a));
+      const out = [];
+      while (out.length < Math.min(CAST, pool.length)) {
+        const id = pool[this.rng.int(0, pool.length - 1)];
+        if (!out.includes(id)) out.push(id);
+      }
+      return out;
+    });
+  }
+
+  /** Bodies nobody is wearing any more give their textures back. */
+  _tidyPeople(keep = 6) {
+    const used = new Set([...this.cast.flat(), 'bulwark']);
+    for (const b of this.wearers) used.add(this.kit.idOf(b.variant));
+    for (const a of this.agents) used.add(this.kit.idOf(a.variantName));
+    const idle = [...this.kit.people.keys()].filter((id) => !used.has(id));
+    for (const id of idle.slice(0, Math.max(0, idle.length - keep))) {
+      for (const [name, v] of this._variants) if (this.kit.idOf(name) === id) { v.geometry.dispose(); v.far.dispose(); v.bare?.dispose(); this._variants.delete(name); }
+      this.kit.forget(id);
+    }
+  }
+
   variant(name) {
     let v = this._variants.get(name);
     if (!v) {
       const t0 = performance.now();
-      v = buildSoldier(name, { rng: this.rng.fork(), materials: this.materials });
-      this._variants.set(name, v);
+      const late = this.kit.waits(name);
+      v = this.kit.build(name);
+      if (late) v.late = this.kit.want([name]).then(() => { this._tidyPeople(); return this.variant(name); }); // a stand-in until its own body is here
+      else this._variants.set(name, v);
       // Hand the new materials to render immediately rather than waiting for its
       // scene walk: they are all MeshStandardMaterial, so the patcher injects the
       // CSM sun shadow, the screen-space contact shadow, GTAO and the bounce fill
@@ -497,8 +634,9 @@ export class AiSystem {
       new THREE.Box3(new THREE.Vector3(-70, -4, -70), new THREE.Vector3(70, 24, 70));
     bounds.expandByScalar(2);
     const t0 = performance.now();
-    this.grid = new NavGrid(phys, { bounds, cell: 0.8, radius: 0.36, height: 1.78 });
+    this.grid = new NavGrid(phys, { bounds, cell: world?.mapMeta?.navCell ?? 0.8, radius: 0.36, height: 1.78 });
     this.grid.build();
+    if (world?.water) this.grid.closeWater((x, z) => world.waterAt(x, z)); // soldiers wade, they do not swim
     this.cover = new CoverMap(this.grid, phys);
     this.cover.build({ step: 1, reach: 1.3 });
     this.stats.navMs = performance.now() - t0;
@@ -574,7 +712,7 @@ export class AiSystem {
       .filter((e) => e.d > 18);
     if (!ranked.length) return 0;
 
-    const variants = ['vanguard', 'irregular', 'breacher'];
+    const variants = [0, 1, 2].map(() => this.pickOperator(1));
     const squads = opts.squads ?? 2;
     const per = opts.perSquad ?? Math.max(2, Math.ceil(this.targetBots / squads));
     let made = 0;
@@ -664,6 +802,7 @@ export class AiSystem {
   }
 
   onAgentFire(agent, origin, dir) {
+    agent.lastShot = this.ctx.time.elapsed;
     const ctx = this.ctx;
     const phys = this.phys;
 
@@ -686,6 +825,7 @@ export class AiSystem {
     // the round itself
     let end = null;
     if (phys) {
+      this.shooter = agent; // read by physics.emitImpact to attribute the hit
       const impacts = phys.fireBullet({
         origin,
         dir,
@@ -694,8 +834,10 @@ export class AiSystem {
         maxDist: 200,
         mask: phys.MASK.BULLET,
       });
+      this.shooter = null;
       if (impacts.length) end = impacts[0].point;
     }
+    for (const o of this.agents) if (o.alive && o.team !== agent.team) o.hear(origin, 42);
     // physics has no player collider, so test the player capsule ourselves.
     // Staged agents shoot for the camera, not for blood: a capture must not be
     // graded through the player's low-health filter.
@@ -708,6 +850,7 @@ export class AiSystem {
   }
 
   _testPlayerHit(agent, origin, dir, end) {
+    if (!this.isHostile(agent, 'player')) return;
     const p = this.playerPosition(this._v);
     if (!p) return;
     const maxT = end ? origin.distanceTo(end) : 200;
@@ -720,8 +863,9 @@ export class AiSystem {
       if (miss < 1.6) player?.onNearMiss?.(miss); // whip-crack past the ear
       return;
     }
-    const amount = agent.weaponDamage * (miss < 0.16 ? 1.25 : 1);
+    const amount = agent.weaponDamage * (miss < 0.16 ? 1.25 : 1) * (this.skill?.damage ?? 1);
     this._v2.copy(origin);
+    this.lastAttacker = agent;
     // Damage is applied *only* through the event below. `player` listens for
     // `damage:dealt` with itself as the target, so calling applyDamage() here as
     // well wounded the player twice for every round that connected.
@@ -826,6 +970,7 @@ export class AiSystem {
         alive++;
       } else if (a.deadTime !== undefined) {
         a.deadTime += dt;
+        a.updateFall(dt);
         if (this.debugLog && a.ragdoll && !a._loggedDoll && a.deadTime > 1.2) {
           a._loggedDoll = true;
           const b = a.ragdoll.aabb;
@@ -838,6 +983,12 @@ export class AiSystem {
       }
     }
     this._updateGrenades(dt);
+
+    // A match runs its own spawning (autoRespawn off) but still needs the bodies cleared.
+    if (!ctx.config.deterministic && !this.autoRespawn && this.agents.length - alive > 5) {
+      const i = this.agents.findIndex((a) => !a.alive && (a.deadTime ?? 0) > 5);
+      if (i >= 0) this.agents.splice(i, 1)[0].dispose();
+    }
 
     // Continuous multiplayer/arena bot wave spawning + settled corpse recycling
     if (!ctx.config.deterministic && !this.inspect && this.autoRespawn && !this._navPending) {
@@ -868,15 +1019,7 @@ export class AiSystem {
   }
 
   lateUpdate() {
-    const g = this.ground;
-    g.begin();
-    for (let i = 0; i < this.agents.length; i++) {
-      const a = this.agents[i];
-      a.syncHitboxes();
-      // Dead men keep their contact: a ragdoll on the floor needs it most.
-      g.addActor(a);
-    }
-    g.end();
+    for (const a of this.agents) a.syncHitboxes();
   }
 
   /* ================================================================== */
@@ -949,16 +1092,12 @@ export class AiSystem {
       s.radius += 4;
       let visible = this._frustum.intersectsSphere(s);
       if (visible && a.alive && this.phys) {
-        const dx = s.center.x - cam.position.x;
-        const dy = s.center.y - cam.position.y;
-        const dz = s.center.z - cam.position.z;
-        if (dx * dx + dy * dy + dz * dz > 196) {
-          const p = a.position;
-          const m = this.phys.MASK.WORLD;
-          const cVis = this.phys.lineOfSight(cam.position.x, cam.position.y, cam.position.z, p.x, p.y + 1.0, p.z, m);
-          const hVis = cVis || this.phys.lineOfSight(cam.position.x, cam.position.y, cam.position.z, p.x, p.y + 1.65, p.z, m);
-          if (!hVis) visible = false;
-        }
+        // Same depth buffer the level uses (last frame's: grown to cover the lag).
+        // Two centre rays used to decide this, which hid a man whose shoulder or
+        // rifle was still showing past a corner.
+        const p = a.position;
+        const A = this._world?.A ?? (this._world = this.ctx.peek('world'))?.A;
+        if (A?.isHidden(p.x - 1.4, p.y - 0.1, p.z - 1.4, p.x + 1.4, p.y + 2.3, p.z + 1.4)) visible = false;
       }
       if (csmOn && !visible) {
         const sweep = this._sweep;
@@ -1217,12 +1356,11 @@ export class AiSystem {
     this._grenades.length = 0;
     this._grenadeGeo?.dispose();
     this._grenadeMat?.dispose();
-    this.ground?.dispose();
     for (const v of this._variants.values()) v.geometry.dispose();
     this._variants.clear();
-    this.materials?.dispose();
+    this.kit?.dispose();
     this.root.parent?.remove(this.root);
   }
 }
 
-export { VARIANTS, STATE };
+export { ROSTER, STATE };

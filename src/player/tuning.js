@@ -110,6 +110,11 @@ export const MOVE = {
     slopeAssist: 9.0,
   },
 
+  /** Prone out of a sprint. */
+  dive: { speed: 8.2, up: 2.7 },
+  /** Depths are from the surface to the feet; `float` leaves the eyes just clear. */
+  swim: { speed: 2.9, sprint: 4.1, rise: 2.4, enter: 1.35, leave: 1.1, float: 1.42 },
+
   mantle: {
     /** Anything up to this is stepped/vaulted without a rooted animation. */
     autoVaultMax: 0.72,
